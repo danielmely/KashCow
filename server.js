@@ -1400,6 +1400,7 @@ import * as chat from "./chat.js";
 import * as dm from "./dm.js";
 import * as tg from "./tg.js";
 import * as screener from "./screener.js";
+import * as reader from "./reader.js";
 import * as feed from "./feed.js";
 import * as support from "./support.js";
 import { buildPdf } from "./summary.js";
@@ -1595,6 +1596,10 @@ app.get("/api/admin/flip-log", users.requireOwner, (req, res) => {
   res.json({ totals: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, { ...v, held: r2(v.held), sold: r2(v.sold), delta: r2(v.sold - v.held) }])), bots: Object.fromEntries(Object.entries(by).map(([n, o]) => [n, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { n: v.n, delta: r2(v.delta) }]))])), recent: recent.slice(0, 40) });
 });
 app.get("/api/admin/screener", users.requireOwner, (req, res) => res.json(screener.view()));
+app.get("/api/admin/reader", users.requireOwner, (req, res) => res.json(reader.view()));
+app.post("/api/admin/reader/risk", users.requireOwner, (req, res) => { try { res.json({ risk: reader.setRisk(req.body && req.body.tf, req.body || {}) }); } catch (e) { res.status(400).json({ error: String(e.message || e) }); } });
+app.post("/api/admin/reader/tg", users.requireOwner, (req, res) => res.json({ tg: reader.setTg(req.body && req.body.tg) }));
+app.post("/api/admin/reader/backtest", users.requireOwner, async (req, res) => { try { res.json(await reader.backtest(req.body && req.body.tf, req.body && req.body.risk)); } catch (e) { res.status(400).json({ error: String(e.message || e) }); } });
 app.post("/api/admin/screener", users.requireOwner, (req, res) => res.json({ settings: screener.setSettings(req.body || {}) }));
 app.get("/api/admin/streak", users.requireOwner, (req, res) => res.json({ on: SA.on, n: SA.n, coins: SA.coins, all: Object.entries(hist.COINS).map(([k, v]) => ({ code: k, label: v.label })), now: saNow() }));
 app.post("/api/admin/streak", users.requireOwner, (req, res) => { const b = req.body || {}; if (typeof b.on === "boolean") SA.on = b.on; if (b.n !== undefined) SA.n = Math.max(2, Math.min(10, Math.round(Number(b.n)) || 5)); if (Array.isArray(b.coins)) SA.coins = b.coins.filter((c) => hist.coinOk(c)); saSave(); res.json({ ok: true, on: SA.on, n: SA.n, coins: SA.coins }); });
@@ -2240,7 +2245,7 @@ if (process.argv[1]?.endsWith("server.js")) {
     const sched = () => { const t = setTimeout(() => { keeper().catch(() => {}); sched(); }, nextRun()); if (t.unref) t.unref(); }; sched(); };
   setTimeout(startKeeper, 20000);
   setTimeout(alertLoop, 30000);
-  { const cl = ["BTC", ...ALT].filter((c) => hist.COINS[c] && /^[A-Z]+-USD$/.test(hist.COINS[c].product || "")); screener.start({ products: Object.fromEntries(cl.map((c) => [c, hist.COINS[c].product])), series: Object.fromEntries(cl.map((c) => [c, hist.COINS[c].series])), samples: (c) => hist.samplesFor(c), notify: (sg) => ownerTg(screener.message(sg)) }); }
+  { const cl = ["BTC", ...ALT].filter((c) => hist.COINS[c] && /^[A-Z]+-USD$/.test(hist.COINS[c].product || "")); screener.start({ products: Object.fromEntries(cl.map((c) => [c, hist.COINS[c].product])), series: Object.fromEntries(cl.map((c) => [c, hist.COINS[c].series])), samples: (c) => hist.samplesFor(c), notify: (sg) => ownerTg(sg._reader ? sg.text : screener.message(sg)), mute: (sg) => reader.muted(sg.tf) }); reader.start(); }
   setTimeout(() => { inboxReset(); deployNote(); }, 15000);
   tgDailyTimer();
   tg.poll();

@@ -198,7 +198,7 @@ export async function scan() {
     if (fresh.length) { d.signals.unshift(...fresh); d.signals.length = Math.min(d.signals.length, 300); }
     save(); Object.assign(stat, { at: Date.now(), scanned: got, errors: err });
     const RANK = { Medium: 1, High: 2 }, set = d.set;
-    for (const s of fresh) if (set.tg && !s.skip && RANK[s.level] >= (set.min === "high" ? 2 : set.min === "med" ? 1 : 0)) { try { cfg.notify(s); } catch {} }
+    for (const s of fresh) if (set.tg && !s.skip && !(cfg.mute && cfg.mute(s)) && RANK[s.level] >= (set.min === "high" ? 2 : set.min === "med" ? 1 : 0)) { try { cfg.notify(s); } catch {} }
   } finally { scan.busy = false; }
 }
 export function view() {
@@ -206,4 +206,10 @@ export function view() {
   const days = Object.fromEntries(Object.keys(cfg.products).map((c) => { const A = arOf(c); return [c, A.n ? Math.round((A.a[(A.n - 1) * 6] - A.a[0]) / 86400) : 0]; }));
   return { signals: d.signals.slice(0, 80), watch, settings: { ...d.set }, at: stat.at, scanned: stat.scanned, errors: stat.errors, coins: Object.keys(cfg.products), days, backfill: bf.busy ? bf.coin : "", valid: V.list.slice(0, 25), validCount: V.list.length, tested: V.tested, validatedAt: V.at, record: { n, w } };
 }
+export const _setProven = (l) => { V.list = l; V.valid = Object.fromEntries(l.map((r) => [r.key, r])); };
+export const getCfg = () => cfg, proven = () => V.list, ratePct = pctOf;
+export const candlesOf = (coin, tf) => aggTo(arOf(coin), tf, 0);
+export const recentCandles = (coin, tf) => { const A = arOf(coin); return aggTo(A, tf, Math.max(0, A.n - 40 * (tf / 5) - 2)); };
+export async function refresh(coin) { const p = cfg.products[coin]; if (p) arMerge(coin, await cb(p)); }
+export const rawLast = (coin) => { const A = arOf(coin); return A.n ? { t: A.a[(A.n - 1) * 6], o: A.a[(A.n - 1) * 6 + 1], h: A.a[(A.n - 1) * 6 + 2], l: A.a[(A.n - 1) * 6 + 3], c: A.a[(A.n - 1) * 6 + 4] } : null; };
 export const message = (s) => `🕯️ ${s.coin} · ${s.tf}m ${s.pat}${s.vr && s.vr !== "any" ? " (" + VAR_TEXT[s.vr] + ")" : ""}\nBet: ${s.dir === "up" ? "UP (Yes)" : "DOWN (No)"}${s.ask != null ? " · Kalshi ask " + s.ask + "¢" : ""}\nConfidence: ${s.level} · ${s.pct}% hit rate (held up on newer data too, ${s.trN + s.teN} setups)${s.evMean != null && s.evN >= 20 ? " · avg " + (s.evMean >= 0 ? "+" : "") + (s.evMean * 100).toFixed(1) + "% per bet after fees" : ""}${s.live ? "\nLive record of this setup: " + s.live.w + "/" + s.live.n : ""}${s.agree && s.agree.length ? "\nAlso pointing " + s.dir + " on " + s.agree.join(", ") : ""}`;
