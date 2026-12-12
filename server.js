@@ -1319,6 +1319,16 @@ const bybotH = async (req, res) => {
   for (const b of Object.keys(out)) { out[b].n = Math.round(out[b].n); out[b].wins = Math.round(out[b].wins); out[b].pnl = Math.round(out[b].pnl * 100) / 100; }
   res.json({ bots: out });
 };
+app.get("/api/live/botstats", users.requireUser, wrap(async (req, res) => { // each followed bot's own record from its saved trades, scaled to the live bet amount
+  const ids = String(req.query.ids || "").split(",").filter((id) => id && followable(req.uid, id)).slice(0, 10), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), list = liveBots(req.uid), out = {};
+  for (const id of ids) {
+    const tr = readTrades(id).filter((x) => Number.isFinite(x.ret)), meta = list.find((b) => b.id === id) || {}; let cum = 0, pk = 0, dd = 0, w = 0, ws = 0, ls = 0, run = 0, bw = -Infinity, bl = Infinity; const days = {}, from30 = Date.now() - 30 * 86400000; let p30 = 0, n30 = 0, w30 = 0;
+    for (const x of tr) { const p = x.ret * amt; cum += p; pk = Math.max(pk, cum); dd = Math.max(dd, pk - cum); if (x.ret > 0) { w++; run = run > 0 ? run + 1 : 1; ws = Math.max(ws, run); } else { run = run < 0 ? run - 1 : -1; ls = Math.max(ls, -run); } const d = et(x.t); days[d] = (days[d] || 0) + p; bw = Math.max(bw, p); bl = Math.min(bl, p); if (x.t >= from30) { p30 += p; n30++; if (x.ret > 0) w30++; } }
+    const dv = Object.values(days), td = days[et(Date.now())] || 0, r2 = (v) => Math.round(v * 100) / 100, n = tr.length;
+    out[id] = { id, label: meta.label || id, coin: meta.coin || "", n, wins: w, losses: n - w, win: n ? Math.round((w / n) * 1000) / 10 : null, pnl: r2(cum), maxDrop: r2(dd), worstDay: dv.length ? r2(Math.min(...dv)) : 0, bestDay: dv.length ? r2(Math.max(...dv)) : 0, today: r2(td), days: dv.length, avg: n ? r2(cum / n) : 0, bestBet: n ? r2(bw) : 0, worstBet: n ? r2(bl) : 0, winStreak: ws, loseStreak: ls, d30: { n: n30, wins: w30, pnl: r2(p30) }, since: n ? tr[0].t : null };
+  }
+  res.json({ ok: true, amt, bots: out, order: ids });
+}));
 app.get("/api/live/bybot", users.requireUser, wrap(bybotH));
 app.get("/api/live", users.requireUser, wrap(async (req, res) => res.json({ ...(await liveFor(req.uid).view()), bots: liveBots(req.uid), keysEnabled: users.keysEnabled(), sub: { ...users.subInfo(req.uid), appToken: users.appToken(req.uid), price: "$4.99", period: "month", stripe: stripe.enabled() } })));
 const newsView = (uid) => { const c = users.getNewsBlock(uid); return { ...c, owner: users.isOwner(uid), paid: users.isSubscribed(uid), today: cal.todayET(), reason: cal.newsReason({ on: true, scope: c.scope }), blockedNow: !!(c.on && cal.newsReason(c)) }; };
