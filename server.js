@@ -966,13 +966,14 @@ app.post("/api/admin/kcombo/bots", users.requireOwner, wrap(async (req, res) => 
 // ---- Strategy labs (admin): buy early and sell later, overshoot fade, Bitcoin lead-lag, maker sim, cross-market gap. Paper/backtest only. ----
 const XS_COINS = ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"];
 const xsNum = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
-function xsRun(q, kind) {
+function xsRun(q, kind, ctx) {
+  const src = (c) => (ctx && ctx.S ? ctx.S[c] || [] : samplesWith(c) || []);
   const coins = String(q.coins || XS_COINS.join(",")).split(",").filter((c) => XS_COINS.includes(c)), bet = xsNum(q.bet, 10, 1, 100000);
   let e1 = Math.round(xsNum(q.e1, 12, 2, 14)), e2 = Math.round(xsNum(q.e2, 8, 1, 14)); if (e2 > e1) [e1, e2] = [e2, e1];
   const pmin = xsNum(q.pmin, 35, 2, 98), pmax = xsNum(q.pmax, 65, 3, 99), thr = xsNum(q.thr, 0.15, 0, 20), lb = Math.round(xsNum(q.lb, 3, 1, 15)), tp = xsNum(q.tp, 10, 1, 60), stop = xsNum(q.stop, 0, 0, 90), xmin = Math.round(xsNum(q.xmin, 3, 0, 13)), slip = xsNum(q.slip, 1, 0, 10), hi = xsNum(q.hi, 90, 70, 99), off = xsNum(q.off, 2, 0, 20), thru = xsNum(q.thru, 1, 0, 10), mfee = xsNum(q.mfee, 25, 0, 100) / 100, lag = xsNum(q.lag, 50, 0, 100) / 100;
   const ok = (y) => y != null && y !== hist.MISSING && y > 0 && y < 100, sidePx = (s, j, side) => { const y = s.p && s.p[j]; if (!ok(y)) return null; return side === "yes" ? y : 100 - y; };
   const mv = (s, k, L) => (s.b && s.b[k] > 0 && s.b[k + L] > 0 ? (s.b[k] / s.b[k + L] - 1) * 100 : null);
-  const btcBy = new Map(); if (kind === "leadlag") for (const s of samplesWith("BTC") || []) btcBy.set(s.close, s);
+  const btcBy = ctx && ctx.btcBy ? ctx.btcBy : new Map(); if (kind === "leadlag" && !btcBy.size) for (const s of src("BTC")) btcBy.set(s.close, s);
   const fee = (c) => strat.feeC(c), trades = [];
   const finish = (s, coin, side, k, cost, exitFn) => { // cost = what we paid (cents), exitFn decides the exit
     const f0 = fee(cost) * (exitFn.maker ? mfee : 1), win = side === "yes" ? !!s.won : !s.won; let sell = null, how = "", f1 = 0;
@@ -984,7 +985,7 @@ function xsRun(q, kind) {
     sell = Math.max(0, Math.min(100, sell)); const stake = cost + f0, pnlC = sell - f1 - stake, n = bet / (stake / 100);
     trades.push({ close: s.close, coin, side, k, cost: stake, usd: n * pnlC / 100, how, win: pnlC > 0 });
   };
-  for (const coin of coins) for (const s of samplesWith(coin) || []) {
+  for (const coin of coins) for (const s of src(coin)) {
     if (!s.p) continue;
     if (kind === "maker") {
       for (const side of ["yes", "no"]) { const p0 = sidePx(s, e1, side); if (p0 == null || p0 < pmin || p0 > pmax) continue; const lim = p0 - off; if (lim < 1) continue; let fk = null;
@@ -1004,14 +1005,67 @@ function xsRun(q, kind) {
   const one = (days) => { const lo = nowS - days * 86400, b = trades.filter((x) => x.close >= lo); let usd = 0, w = 0, cs = 0, peak = 0, dd = 0; const day = {}, how = { tp: 0, stop: 0, time: 0, settle: 0 }; for (const x of b) { usd += x.usd; if (x.win) w++; cs += x.cost; how[x.how]++; if (usd > peak) peak = usd; dd = Math.max(dd, peak - usd); const d = Math.floor(x.close / 86400); day[d] = (day[d] || 0) + x.usd; } const dv = Object.values(day);
     return { days, bets: b.length, win: b.length ? Math.round(w / b.length * 1000) / 10 : null, usd: Math.round(usd * 100) / 100, roi: b.length ? Math.round(usd / (b.length * bet) * 1000) / 10 : null, avgCost: b.length ? Math.round(cs / b.length * 10) / 10 : null, maxDrop: Math.round(dd * 100) / 100, worstDay: dv.length ? Math.round(Math.min(...dv) * 100) / 100 : null, bestDay: dv.length ? Math.round(Math.max(...dv) * 100) / 100 : null, how }; };
   const yr = trades.filter((x) => x.close >= nowS - 365 * 86400), byCoin = {}; for (const x of yr) { const o = byCoin[x.coin] || (byCoin[x.coin] = { bets: 0, usd: 0 }); o.bets++; o.usd += x.usd; } for (const c of Object.keys(byCoin)) { byCoin[c].usd = Math.round(byCoin[c].usd * 100) / 100; byCoin[c].roi = Math.round(byCoin[c].usd / (byCoin[c].bets * bet) * 1000) / 10; }
-  const half = (a, b2) => { const x = trades.filter((t) => t.close >= nowS - a * 86400 && t.close < nowS - b2 * 86400); const u = x.reduce((p, t) => p + t.usd, 0); return x.length ? Math.round(u / (x.length * bet) * 1000) / 10 : null; };
-  return { kind, wins: [30, 90, 180, 365].map(one), byCoin, olderHalfRoi: half(365, 182), newerHalfRoi: half(182, 0) };
+  const half = (a, b2) => { const x = trades.filter((t) => t.close >= nowS - a * 86400 && t.close < nowS - b2 * 86400); const u = x.reduce((p, t) => p + t.usd, 0); return { roi: x.length ? Math.round(u / (x.length * bet) * 1000) / 10 : null, n: x.length }; }, ho = half(365, 182), hn = half(182, 0);
+  return { kind, wins: [30, 90, 180, 365].map(one), byCoin, olderHalfRoi: ho.roi, newerHalfRoi: hn.roi, olderN: ho.n, newerN: hn.n };
 }
 for (const kind of ["momentum", "fade", "leadlag", "maker"]) app.get("/api/admin/xs/" + kind, users.requireOwner, wrap(async (req, res) => { res.json(xsRun(req.query, kind)); }));
 { const flag = path.join(process.env.DATA_DIR || "./data", "xs-study-v1.done"); const t = setTimeout(() => { if (fs.existsSync(flag)) return; try { fs.writeFileSync(flag, "1"); } catch {}
   const runs = [["momentum", {}], ["momentum", { thr: 0.3, tp: 15, lb: 2 }], ["momentum", { e1: 14, e2: 10, tp: 6, xmin: 6 }], ["fade", {}], ["fade", { hi: 85, pmin: 8, pmax: 30, tp: 10 }], ["leadlag", {}], ["leadlag", { thr: 0.3, lag: 30, tp: 10 }], ["maker", {}], ["maker", { off: 3, tp: 6 }]];
   for (const [kind, q] of runs) { try { const r = xsRun(q, kind), y = r.wins[3], n = r.wins[0]; console.log("XS-STUDY " + JSON.stringify({ kind, q, y365: { bets: y.bets, win: y.win, roi: y.roi, usd: y.usd, avgCost: y.avgCost, how: y.how }, d30: { bets: n.bets, roi: n.roi }, d90: { bets: r.wins[1].bets, roi: r.wins[1].roi }, older: r.olderHalfRoi, newer: r.newerHalfRoi, byCoin: r.byCoin })); } catch (e) { console.log("XS-STUDY failed " + kind + " " + e.message); } }
   console.log("XS-STUDY-DONE"); }, 150000); if (t.unref) t.unref(); }
+// ---- Find best combination: tests every value of every box, one at a time and all together, for each coin and for all coins ----
+const XS_DEF = { momentum: { e1: 12, e2: 8, pmin: 35, pmax: 65, thr: 0.15, lb: 3, tp: 10, stop: 0, xmin: 3 }, fade: { e1: 12, e2: 8, hi: 85, pmin: 8, pmax: 30, tp: 10, stop: 0, xmin: 3 }, leadlag: { e1: 12, e2: 6, thr: 0.15, lb: 2, lag: 50, pmin: 30, pmax: 70, tp: 8, stop: 0, xmin: 2 }, maker: { e1: 12, e2: 4, pmin: 30, pmax: 70, off: 2, thru: 1, tp: 4, xmin: 2 } };
+const XS_GRID = {
+  full: { momentum: { e1: [10, 12, 14], e2: [6, 8, 10], pmin: [25, 35, 45], pmax: [55, 65, 75], thr: [0.05, 0.15, 0.3, 0.5], lb: [2, 3, 5], tp: [5, 10, 15, 20], stop: [0, 10, 20], xmin: [0, 2, 4, 6] }, fade: { e1: [10, 12, 14], e2: [6, 8, 10], hi: [80, 85, 90, 95], pmin: [2, 5, 10], pmax: [15, 25, 35], tp: [4, 8, 12], stop: [0, 10], xmin: [0, 3, 6] }, leadlag: { e1: [10, 12, 14], e2: [4, 6, 8], thr: [0.05, 0.15, 0.3, 0.5], lb: [1, 2, 3, 5], lag: [25, 50, 75], pmin: [25, 35], pmax: [65, 75], tp: [4, 8, 12], stop: [0, 10], xmin: [0, 2, 4] }, maker: { e1: [10, 12, 14], e2: [2, 4, 6], pmin: [25, 35], pmax: [65, 75], off: [1, 2, 3, 5], thru: [0, 1, 2], tp: [3, 5, 8], xmin: [0, 2, 4] } },
+  quick: { momentum: { e1: [10, 14], e2: [6, 10], pmin: [30, 45], pmax: [55, 70], thr: [0.1, 0.3], lb: [2, 4], tp: [6, 12, 20], stop: [0, 15], xmin: [0, 4] }, fade: { e1: [10, 14], e2: [6, 10], hi: [85, 92], pmin: [3, 8], pmax: [20, 35], tp: [5, 10], stop: [0, 12], xmin: [0, 5] }, leadlag: { e1: [10, 14], e2: [4, 8], thr: [0.1, 0.3], lb: [1, 3], lag: [30, 60], pmin: [30, 40], pmax: [60, 70], tp: [5, 10], stop: [0, 12], xmin: [0, 3] }, maker: { e1: [10, 14], e2: [2, 6], pmin: [30, 40], pmax: [60, 70], off: [1, 3], thru: [0, 2], tp: [3, 6], xmin: [0, 3] } } };
+const XS_JOB_FILE = () => path.join(process.env.DATA_DIR || "./data", "xs-search.json");
+let xsJob = null, xsLoopOn = false;
+const xsSave = () => { try { if (xsJob) fs.writeFileSync(XS_JOB_FILE(), JSON.stringify(xsJob)); } catch {} };
+const xsPick = (r) => ({ bets: r.wins[3].bets, win: r.wins[3].win, roi: r.wins[3].roi, usd: r.wins[3].usd, older: r.olderHalfRoi, newer: r.newerHalfRoi, olderN: r.olderN, newerN: r.newerN, d30: r.wins[0].roi });
+async function xsSearchLoop() {
+  if (xsLoopOn) return; xsLoopOn = true;
+  try {
+    const job = xsJob, kind = job.kind, grid = XS_GRID[job.level][kind], keys = Object.keys(grid), radix = keys.map((k) => grid[k].length), N = radix.reduce((a, b) => a * b, 1);
+    const allCoins = kind === "leadlag" ? XS_COINS.filter((c) => c !== "BTC") : XS_COINS, ctx = { S: {}, btcBy: new Map() };
+    for (const c of new Set([...allCoins, "BTC"])) ctx.S[c] = samplesWith(c) || [];
+    for (const s of ctx.S.BTC) ctx.btcBy.set(s.close, s);
+    const sets = ["ALL", ...allCoins], fixed = { slip: job.slip, mfee: job.mfee, bet: 10 }, setCoins = (n) => (n === "ALL" ? job.coins.join(",") : n);
+    job.total = sets.length * N; job.sets = sets;
+    // part 1: every box on its own (others stay at their starting values)
+    if (!job.sweeps) { job.sweeps = {}; for (const k of keys) { job.sweeps[k] = []; for (const v of grid[k]) { const q = { ...fixed, ...XS_DEF[kind], [k]: v, coins: setCoins("ALL") }; if (+q.e2 > +q.e1 || +q.pmin >= +q.pmax) continue; const r = xsRun(q, kind, ctx); job.sweeps[k].push({ v, ...xsPick(r) }); await new Promise((r2) => setTimeout(r2, 5)); } } xsSave(); }
+    // part 2: every value of every box together
+    let lastSave = Date.now();
+    while (job.status === "running" && job.setIdx < sets.length) {
+      const t0 = Date.now(), name = sets[job.setIdx], res = (job.results[name] = job.results[name] || []);
+      while (Date.now() - t0 < 25 && job.status === "running" && job.comboIdx < N) {
+        let i = job.comboIdx++, q = { ...fixed, coins: setCoins(name) }; for (let a = 0; a < keys.length; a++) { q[keys[a]] = grid[keys[a]][i % radix[a]]; i = Math.floor(i / radix[a]); }
+        job.done++; if (+q.e2 > +q.e1 || +q.pmin >= +q.pmax) continue;
+        const r = xsRun(q, kind, ctx), p = xsPick(r); job.tested++;
+        if (p.bets < 150 || p.olderN < 60 || p.newerN < 60 || p.older == null || p.newer == null) continue;
+        if (p.older > 0) { job.olderPos++; if (p.newer > 0) job.bothPos++; }
+        if (res.length < 10 || p.older > res[res.length - 1].older) { const o = { q: Object.fromEntries(keys.map((k) => [k, q[k]])), ...p }; res.push(o); res.sort((x, y) => y.older - x.older); if (res.length > 10) res.length = 10; }
+      }
+      if (job.comboIdx >= N) { job.setIdx++; job.comboIdx = 0; }
+      if (Date.now() - lastSave > 30000) { xsSave(); lastSave = Date.now(); }
+      await new Promise((r2) => setTimeout(r2, Math.max(30, (Date.now() - t0) * 2.5))); // work about a quarter of the time so the live bots stay responsive
+    }
+    if (job.status === "running") { job.status = "done"; job.finished = Date.now(); }
+    xsSave();
+  } catch (e) { if (xsJob) { xsJob.status = "error"; xsJob.error = String(e.message || e).slice(0, 200); xsSave(); } }
+  xsLoopOn = false;
+}
+const xsView = () => { if (!xsJob) return { status: "none" }; const j = xsJob, el = ((j.finished || Date.now()) - j.started) / 1000; return { status: j.status, kind: j.kind, level: j.level, done: j.done, total: j.total, set: j.sets ? j.sets[Math.min(j.setIdx, j.sets.length - 1)] : null, elapsed: Math.round(el), eta: j.status === "running" && j.done ? Math.round(el / j.done * (j.total - j.done)) : null, tested: j.tested, olderPos: j.olderPos, bothPos: j.bothPos, results: j.results, sweeps: j.sweeps, coins: j.coins, slip: j.slip, error: j.error || null }; };
+app.post("/api/admin/xs/search/start", users.requireOwner, wrap(async (req, res) => {
+  const b = req.body || {}, kind = b.kind; if (!XS_DEF[kind]) throw new Error("Pick a lab first.");
+  if (xsJob && xsJob.status === "running") throw new Error("A search is already running (" + xsJob.kind + "). Stop it first.");
+  const coins = String(b.coins || "").split(",").filter((c) => XS_COINS.includes(c) && (kind !== "leadlag" || c !== "BTC")); if (!coins.length) throw new Error("Pick at least one coin.");
+  xsJob = { kind, level: b.level === "quick" ? "quick" : "full", status: "running", started: Date.now(), coins, slip: xsNum(b.slip, 1, 0, 10), mfee: xsNum(b.mfee, 25, 0, 100), setIdx: 0, comboIdx: 0, done: 0, total: 0, tested: 0, olderPos: 0, bothPos: 0, results: {}, sweeps: null };
+  xsSave(); xsSearchLoop(); res.json(xsView());
+}));
+app.post("/api/admin/xs/search/stop", users.requireOwner, wrap(async (_req, res) => { if (xsJob && xsJob.status === "running") { xsJob.status = "stopped"; xsSave(); } res.json(xsView()); }));
+app.get("/api/admin/xs/search/status", users.requireOwner, wrap(async (_req, res) => res.json(xsView())));
+try { xsJob = JSON.parse(fs.readFileSync(XS_JOB_FILE(), "utf8")); } catch {}
+{ const t = setTimeout(() => { if (xsJob && xsJob.status === "running") xsSearchLoop(); }, 90000); if (t.unref) t.unref(); } // a restart picks the search back up where it stopped
 // Cross-market gap: the 15-minute market against the hourly price ladder that closes at the same moment.
 const XM_SERIES = [["BTC", "KXBTC15M", "KXBTC"], ["ETH", "KXETH15M", "KXETH"]];
 const xmD = (v) => { const x = Number(v); return Number.isFinite(x) ? x * 100 : null; };
