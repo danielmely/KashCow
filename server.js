@@ -810,7 +810,7 @@ const btCache = new Map(); // identical settings on identical history give the i
 app.get("/api/backtest", (req, res) => {
   let o = {}; try { o = JSON.parse(String(req.query.p || "{}")) || {}; } catch {}
   { const u = users.optUid(req); if (!u || !users.isOwner(u)) o.kinds = (Array.isArray(o.kinds) ? o.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin)); } // admin-only kinds stay out of everyone else's tester
-  { const u = users.optUid(req); if (!u || !users.isOwner(u)) delete o.combo; if (!u || !users.isOwner(u)) delete o.flip; if (!u || !users.isOwner(u)) { delete o.lossUsd; delete o.profitUsd; } } // combos, the flip guard and the dollar day stops are admin only
+  { const u = users.optUid(req); if (!u || !users.isOwner(u)) delete o.combo; if (!u || !users.isOwner(u)) delete o.flip; delete o.minZ; if (!u || !users.isOwner(u)) { delete o.lossUsd; delete o.profitUsd; } } // combos, the flip guard and the dollar day stops are admin only
   const coin = coinFor(o.coin, users.optUid(req)), samples = samplesWith(coin), d = hist.deepInfoFor(coin), key = coin + JSON.stringify(o) + "|" + samples.length + "|" + d.finished + "|" + Math.floor(Date.now() / 60000);
   let r = btCache.get(key);
   if (!r) { const sc = o.news === "all" ? "all" : o.news === "us" ? "us" : null, dm = new Map(); r = backtest(samples, { ...o, skipDay: sc ? (t) => { const d = cal.todayET(t * 1000); if (!dm.has(d)) dm.set(d, cal.highEvents(d, sc).length > 0); return dm.get(d); } : null }); btCache.set(key, r); if (btCache.size > 60) btCache.delete(btCache.keys().next().value); }
@@ -2100,7 +2100,7 @@ const testSummary = (t) => { try { const r = backtest(samplesWith(hist.coinOk(t.
 const mySaved = (req, res, next) => { const uid = users.optUid(req); if (!uid) return res.status(401).json({ error: "Sign in needed." }); req.uid = uid; next(); };
 app.post("/api/saved", mySaved, (req, res) => {
   if (saved.filter((m) => savedOwned(m, req.uid)).length >= 50) return res.status(400).json({ error: "You can keep up to 50 saved bots. Delete one first." });
-  const t = (req.body && req.body.tester) || {}; if (!users.isOwner(req.uid)) { delete t.combo; delete t.flip; delete t.lossUsd; delete t.profitUsd; } if (!users.isOwner(req.uid)) t.kinds = (Array.isArray(t.kinds) ? t.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin));
+  const t = (req.body && req.body.tester) || {}; if (!users.isOwner(req.uid)) { delete t.combo; delete t.flip; delete t.minZ; delete t.lossUsd; delete t.profitUsd; } if (!users.isOwner(req.uid)) t.kinds = (Array.isArray(t.kinds) ? t.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin));
   const cfg = botmod.cleanCfg(t, {});
   if (!cfg.kinds.length) return res.status(400).json({ error: "Pick at least one kind of bet first." });
   const m = { id: "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: cleanName(req.body.name) || "My bot", tester: { ...t, coin: coinFor(t.coin, req.uid), days: Math.round(Number(t.days)) || 30, amount: Number(t.amount) || 100 }, created: Date.now(), uid: req.uid };
@@ -2113,7 +2113,7 @@ const botBusy = (id) => { const b = bots[id]; return !!b && ((b.state.lots || []
 const applySaved = (m, t) => { m.tester = t; delete m.pending; m.test = testSummary(t); saveSaved(); const b = bots[m.id]; if (b) b.setStrategy({ cfg: botmod.cleanCfg(t, {}) }); };
 app.post("/api/saved/replace", mySaved, (req, res) => {
   const m = saved.find((x) => x.id === (req.body && req.body.id) && savedOwned(x, req.uid)); if (!m) return res.status(404).json({ error: "That saved bot was not found." });
-  const t = (req.body && req.body.tester) || {}; if (!users.isOwner(req.uid)) { delete t.combo; delete t.flip; delete t.lossUsd; delete t.profitUsd; } if (!users.isOwner(req.uid)) t.kinds = (Array.isArray(t.kinds) ? t.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin));
+  const t = (req.body && req.body.tester) || {}; if (!users.isOwner(req.uid)) { delete t.combo; delete t.flip; delete t.minZ; delete t.lossUsd; delete t.profitUsd; } if (!users.isOwner(req.uid)) t.kinds = (Array.isArray(t.kinds) ? t.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin));
   if (!botmod.cleanCfg(t, {}).kinds.length) return res.status(400).json({ error: "Pick at least one kind of bet first." });
   if (m.blocked) return res.status(400).json({ error: "This bot cannot be changed." });
   const nt = { ...t, coin: coinFor(t.coin, req.uid), days: Math.round(Number(t.days)) || 30, amount: Number(t.amount) || 100 };
@@ -2157,7 +2157,7 @@ app.get("/api/saved/inbox", mySaved, (req, res) => { const box = shares[req.uid]
 app.post("/api/saved/inbox/accept", mySaved, (req, res) => {
   const box = shares[req.uid] || [], i = box.findIndex((x) => x.id === (req.body && req.body.id)); if (i < 0) return res.status(404).json({ error: "That shared bot is no longer there." });
   if (saved.filter((m) => savedOwned(m, req.uid)).length >= 50) return res.status(400).json({ error: "You can keep up to 50 saved bots. Delete one first." });
-  const t = JSON.parse(JSON.stringify(box[i].tester || {})); if (!users.isOwner(req.uid)) { delete t.combo; delete t.flip; delete t.lossUsd; delete t.profitUsd; t.kinds = (Array.isArray(t.kinds) ? t.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin)); }
+  const t = JSON.parse(JSON.stringify(box[i].tester || {})); if (!users.isOwner(req.uid)) { delete t.combo; delete t.flip; delete t.minZ; delete t.lossUsd; delete t.profitUsd; t.kinds = (Array.isArray(t.kinds) ? t.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin)); }
   if (!botmod.cleanCfg(t, {}).kinds.length) { box.splice(i, 1); saveShares(); return res.status(400).json({ error: "That bot has no bets this account can use." }); }
   const m = { id: "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: cleanName(box[i].name) || "Shared bot", tester: { ...t, coin: coinFor(t.coin, req.uid), days: Math.round(Number(t.days)) || 30, amount: Number(t.amount) || 100 }, created: Date.now(), uid: req.uid };
   m.test = testSummary(m.tester); saved.push(m); saveSaved(); mkSaved(m); box.splice(i, 1); if (!box.length) delete shares[req.uid]; saveShares();

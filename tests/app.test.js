@@ -249,3 +249,12 @@ test("win sharing: card is posted only when opted in, for real wins, once per ma
   assert.equal(chat.postWin("u1", w), true);
   assert.equal(chat.postWin("u1", w), false, "same market not posted twice");
 });
+
+test("paper bot min cushion skips bets too close to the target, only for the admin", async () => {
+  const bm = await import("../bot.js"), now = 1.8e12, mkt = { ticker: "KXBTC15M-TZ", close: now + 297000, yesAsk: 70, noAsk: 32, spot: 100, target: 100, vol: 0.001 };
+  const cfg = { kinds: ["favorite"], minutes: [5], kp: { favorite: { lo: 1, hi: 99 } }, sizeMode: "fixed", fixed: 5, sides: "both" };
+  const run = (c, admin) => { const b = bm.createBot({ adminOk: () => admin, state: bm.newState(100) }); b.setStrategy({ mode: "preset", cfg: c }); b.setEnabled(true); b.step(now, mkt); b.step(now + 1600, mkt); return b.state.lots.length; };
+  assert.equal(run(cfg, true), 1, "no cushion setting: bets");
+  assert.equal(run({ ...cfg, minZ: 1 }, true), 0, "1σ cushion at the target line: skipped");
+  assert.equal(run({ ...cfg, minZ: 1 }, false), 1, "a standard user's setting is ignored");
+});

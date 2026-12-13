@@ -38,7 +38,7 @@ export function cleanCfg(o = {}, base = PRESETS.trend15.cfg) {
   const kp = {}; for (const k of new Set([...Object.keys(base.kp || {}), ...Object.keys(o.kp || {})])) kp[k] = { ...(base.kp || {})[k], ...(o.kp || {})[k] };
   const n = normalize({ ...base, ...o, kp, minutes: o.minutes ?? base.minutes });
   const st = { on: false, z: 1.8, pct: 5, ...(base.stack || {}), ...(o.stack || {}) }, c = (v, lo, hi, d) => { v = Number(v); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
-  return { combo: n.combo, kinds: n.kinds, minutes: n.minutes, kp: n.kp, sides: n.sides, pct: n.pct, sizeMode: n.sizeMode, fixed: n.fixed, maxBet: n.maxBet, tp: n.tp, sl: n.sl, slUsd: n.slUsd, stack: { on: !!st.on, z: c(st.z, 0.1, 10, 1.8), pct: c(st.pct, 1, 100, 5) }, hrFrom: n.hrFrom, hrTo: n.hrTo, ddStop: n.ddStop, lossUsd: n.lossUsd, profitUsd: n.profitUsd, qty: n.qty, tpAbs: n.tpAbs, sizing: n.sizing, mgMult: n.mgMult, mgMax: n.mgMax, kFrac: n.kFrac, flip: n.flip };
+  return { combo: n.combo, kinds: n.kinds, minutes: n.minutes, kp: n.kp, sides: n.sides, pct: n.pct, sizeMode: n.sizeMode, fixed: n.fixed, maxBet: n.maxBet, tp: n.tp, sl: n.sl, slUsd: n.slUsd, stack: { on: !!st.on, z: c(st.z, 0.1, 10, 1.8), pct: c(st.pct, 1, 100, 5) }, hrFrom: n.hrFrom, hrTo: n.hrTo, ddStop: n.ddStop, lossUsd: n.lossUsd, profitUsd: n.profitUsd, qty: n.qty, tpAbs: n.tpAbs, sizing: n.sizing, mgMult: n.mgMult, mgMax: n.mgMax, kFrac: n.kFrac, flip: n.flip, minZ: n.minZ || 0 };
 }
 export function newState(start = 100, key = "trend15") {
   return { v: 1, mode: "preset", preset: key, cfg: cleanCfg({}, PRESETS[key].cfg), enabled: false, runDays: null, run: null, startBalance: start, cash: start, realized: 0, lots: [], trades: [], plans: {}, log: [], dailyLossPct: 10, day: { key: "", startEquity: start, pnl: 0, halted: false }, seq: 0 };
@@ -250,6 +250,7 @@ export function createBot({ learnOf = () => null, adminOk = () => true, recFor, 
   }
   function presetBuy(now, mkt, kind, m, pk, pct, key) {
     const C = S.cfg, ask = pk.side === "yes" ? mkt.yesAsk : mkt.noAsk, unit = (ask + feeC(ask)) / 100;
+    if (adminOk() && C.minZ > 0) { const cz = ctxOf(mkt.spot, mkt.target, mkt.vol, m); if (cz && (pk.side === "yes" ? cz.d : -cz.d) < C.minZ) return note(now, `${kl(kind)} at ${m} min: skipped, the price is too close to the target (needs ${C.minZ} standard deviations of cushion).`); }
     let stake = C.sizeMode === "fixed" ? C.fixed : (pct / 100) * equity();
     const z = (S.sz || {})[key] || { streak: 0, n: 0, w: 0 };
     if (C.sizing === "martingale") stake *= Math.pow(C.mgMult || 2, Math.min(z.streak, C.mgMax || 4)); // bigger after each loss in a row
