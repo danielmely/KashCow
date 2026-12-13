@@ -32,7 +32,7 @@ export function postWin(uid, w) {
   const now = Date.now(), st = shared.get(uid) || { last: 0, tickers: [] }; if (w.ticker && st.tickers.includes(w.ticker)) return false; if (now - st.last < 15000) return false;
   st.last = now; if (w.ticker) { st.tickers.push(w.ticker); if (st.tickers.length > 50) st.tickers.shift(); } shared.set(uid, st);
   const room = rooms[s.room] ? s.room : "na", r = rooms[room];
-  const m = { id: seq++, t: now, room, uid, h: idHash(uid), name: pr.name, since: pr.since, admin: U.isOwner(uid), text: "Win +$" + (paid - cost).toFixed(2) + " on " + coin, lk: [], win: { coin, side, chance, cost: Math.round(cost * 100) / 100, paid: Math.round(paid * 100) / 100 } };
+  const m = { id: seq++, t: now, room, uid, h: idHash(uid), name: pr.name, since: pr.since, admin: U.isOwner(uid), text: "follow for dubs y'all, no bs 🙏🏼", lk: [], win: { coin, side, chance, cost: Math.round(cost * 100) / 100, paid: Math.round(paid * 100) / 100 } };
   r.push(m); if (r.length > KEEP) r.shift(); append(room, m); return true;
 }
 export function mount(app, users, wrap) {
