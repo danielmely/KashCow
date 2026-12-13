@@ -156,7 +156,7 @@ body.hl #hsheet{z-index:10001}
 .lk .sd{font-size:1em!important;line-height:inherit!important;vertical-align:baseline!important}
 button,input,select,textarea{font-family:inherit}
 .top h1.logo{grid-row:1!important;grid-column:1/-1!important;margin:0!important;align-items:center}.top .brand .lgi{margin:0!important}.top .menub{position:relative;z-index:2;grid-row:1!important;grid-column:1!important;align-self:center}.top{padding:0 0 4px!important;margin-bottom:10px!important}
-.upd{text-align:center;color:var(--mut);margin:0 0 6px;min-height:0;font-size:12px}.upd:empty{display:none}#ptrBar{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 8px);transform:translate(-50%,-70px);z-index:19000;background:var(--card,#1c1f23);color:var(--tx);border:1px solid var(--bd);border-radius:999px;padding:7px 14px;font-size:13px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.35);transition:transform .15s;pointer-events:none}#ptrBar.on{transform:translate(-50%,0)}
+.upd{text-align:center;color:var(--mut);margin:0 0 6px;min-height:0;font-size:12px}.upd:empty{display:none}#updH{margin:2px 0 4px}#ptrBar{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 8px);transform:translate(-50%,-70px);z-index:19000;background:var(--card,#1c1f23);color:var(--tx);border:1px solid var(--bd);border-radius:999px;padding:7px 14px;font-size:13px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.35);transition:transform .15s;pointer-events:none}#ptrBar.on{transform:translate(-50%,0)}
 </style>
 <script>try{if(localStorage.getItem("kc_sweep_load"))window.__swHold=1}catch(e){}</script><style id="newCoins">.coin.WTI,.coin.BRENT{color:#444;border-color:#777}.coin.NATGAS{color:#0a6fb8;border-color:#3a9be0}.coin.COPPER{color:#a8521a;border-color:#c97a3c}.coin.PLATINUM{color:#4a5a6a;border-color:#8fa3b5}.coin.PALLADIUM{color:#5a4a7a;border-color:#8f7ab5}:root[data-theme=dark] .coin.WTI,:root[data-theme=dark] .coin.BRENT{color:#ddd;border-color:#999}:root[data-theme=dark] .coin.NATGAS{color:#7cc4ff;border-color:#3a9be0}:root[data-theme=dark] .coin.COPPER{color:#ffa86b;border-color:#c97a3c}:root[data-theme=dark] .coin.PLATINUM{color:#cfe0ee;border-color:#8fa3b5}:root[data-theme=dark] .coin.PALLADIUM{color:#c9b8ee;border-color:#8f7ab5}.coin.BNB{color:#9a7a00;border-color:#e0b81a}.coin.NEAR{color:#444;border-color:#777}.coin.GOLD{color:#8a6d00;border-color:#d4af37}.coin.SILVER{color:#555;border-color:#a8a8b0}:root[data-theme=dark] .coin.BNB{color:#ffd75e;border-color:#f0b90b}:root[data-theme=dark] .coin.NEAR{color:#ddd;border-color:#999}:root[data-theme=dark] .coin.GOLD{color:#ffe27a;border-color:#d4af37}:root[data-theme=dark] .coin.SILVER{color:#e3e3ea;border-color:#b5b5be}</style>
 <style id="dateFix">#rpFrom,#rpTo{text-align:center;text-align-last:center;display:flex!important;align-items:center;justify-content:center;min-height:44px}#rpFrom::-webkit-date-and-time-value,#rpTo::-webkit-date-and-time-value{text-align:center;margin:0 auto;min-width:0}#rpFrom::-webkit-datetime-edit,#rpTo::-webkit-datetime-edit{padding:0;text-align:center;flex:none}#rpFrom::-webkit-calendar-picker-indicator,#rpTo::-webkit-calendar-picker-indicator{display:none}</style>
@@ -1828,6 +1828,7 @@ loadCfg();sKeep();{const l=$('langSel');if(l){l.innerHTML=LANGS.map(x=>'<option 
  const el=document.createElement('div');el.id='ptr';el.setAttribute('aria-hidden','true');el.innerHTML='<div class="wh">'+Array.from({length:24},(_,i)=>'<i style="transform:rotate('+i*15+'deg) translateY(-20px)"></i>').join('')+'</div>';const spokes=el.querySelectorAll('.wh i');window.ptrFill=p=>{const n=Math.round(Math.max(0,Math.min(1,p))*spokes.length);spokes.forEach((e,i)=>e.classList.toggle('on',i<n))};document.body.appendChild(el);
  let y0=0,x0=0,dy=0,sc=null,act=false,track=false,busy=false;
  const thr=()=>Math.round(innerHeight*.5);
+ let tgt=null;const scrolled=(t)=>{for(let n=t;n&&n!==document.documentElement;n=n.parentElement)if(n.scrollTop>0)return true;return (window.scrollY||0)>0};
  const topSheet=()=>{let b=null,bz=-1;document.querySelectorAll('.sheet.on').forEach(e=>{const z=parseInt(getComputedStyle(e).zIndex)||0;if(z>=bz){bz=z;b=e}});return b};
  const place=(y,o,anim)=>{el.style.transition=anim?'transform .22s ease,opacity .22s ease':'none';el.style.transform='translateY('+y+'px)';el.style.opacity=o};
  function refreshAll(){const t=(f)=>{try{f()}catch(e){}};
@@ -1840,10 +1841,11 @@ loadCfg();sKeep();{const l=$('langSel');if(l){l.innerHTML=LANGS.map(x=>'<option 
   const t=e.target;if(t.closest&&t.closest('input,select,textarea,[contenteditable],[data-nopull]'))return;
   const sh=topSheet();if(sh){if(!sh.contains(t))return;sc=sh}else sc=null;
   if(sc&&sc.scrollTop>0)return;
-  y0=e.touches[0].clientY;x0=e.touches[0].clientX;dy=0;act=true},{passive:true});
+  if(scrolled(t))return; // the page or a list under the finger is not at its top: let it scroll up normally
+  tgt=t;y0=e.touches[0].clientY;x0=e.touches[0].clientX;dy=0;act=true},{passive:true});
  addEventListener('touchmove',e=>{
   if(!act)return;const t=e.touches[0],d=t.clientY-y0;
-  if(sc&&sc.scrollTop>0){act=false;track=false;place(0,0,true);return}
+  if((sc&&sc.scrollTop>0)||(tgt&&scrolled(tgt))){act=false;track=false;place(0,0,true);return}
   if(!track){if(Math.abs(t.clientX-x0)>Math.abs(d)&&Math.abs(t.clientX-x0)>10){act=false;return}if(d<-6){act=false;return}if(d<10)return;track=true}
   if(d<=0){place(0,0,false);return}
   e.preventDefault();dy=d;const p=Math.min(1,dy/thr());
