@@ -100,9 +100,16 @@ export function buildBtc(map, closeSec) {
 let paceMs = 150;
 const slower = () => { paceMs = Math.min(2500, paceMs * 2); }, faster = () => { paceMs = Math.max(150, Math.round(paceMs * 0.92)); };
 export const _pace = () => paceMs;
+// Live trading comes first: while the live market lookup is failing (the server calls yieldToLive), downloads wait; and every download request keeps a minimum gap, whatever number of them run at once.
+let liveHold = 0, nextAt = 0;
+export const yieldToLive = (ms) => { liveHold = Math.max(liveHold, Date.now() + ms); };
+export const _liveHold = () => liveHold;
+const MIN_GAP = Number(process.env.DL_MIN_GAP_MS) || 300;
+async function gate() { for (;;) { const n = Date.now(); if (n < liveHold) { await sleep(Math.min(2000, liveHold - n)); continue; } if (nextAt > n) { await sleep(nextAt - n); continue; } nextAt = Date.now() + Math.max(paceMs, MIN_GAP); return; } }
 async function getJson(url) {
   let last;
-  for (let attempt = 0; attempt < 12; attempt++) { // a rate limit (429) is waited out for a few minutes before giving up
+  for (let attempt = 0; attempt < 12; attempt++) {
+    await gate(); // a rate limit (429) is waited out for a few minutes before giving up
     try {
       const r = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(45000) });
       const text = await r.text();
