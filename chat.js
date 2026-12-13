@@ -23,16 +23,18 @@ const last = new Map(); // uid -> recent send times
 let U = null; const shareFile = () => path.join(dir(), "chat-share.json"); let share = {}; try { share = JSON.parse(fs.readFileSync(shareFile(), "utf8")); } catch {}
 const saveShare = () => { try { fs.mkdirSync(dir(), { recursive: true }); fs.writeFileSync(shareFile(), JSON.stringify(share)); } catch (e) { console.error("chat:", e.message); } };
 const shared = new Map(); // uid -> {last, tickers}
+const WIN_LINES = ["small wins = bigger equity", "slowly but surely 📈", "not bad when all i had to do was look at my app once all day...", "another one in the books 🙏🏼", "the bot did the work, i did the vibes", "stacking dubs, no stress", "consistency > luck", "boring is profitable", "set it and forget it 😎", "green day loading...", "compound interest says hi", "no bs, just dubs", "patience pays 💰", "let the bot cook 🍳", "tiny wins add up fast", "trust the process", "one more for the stack", "easy money? no, steady money", "back to doing literally anything else", "the cow is milking today 🐮", "quiet dubs are the best dubs", "not financial advice, just a nice little dub", "W after W after W", "slow and green wins the race", "i blinked and it hit 👀"];
+const pickComment = (st) => { let t; do { t = WIN_LINES[Math.floor(Math.random() * WIN_LINES.length)]; } while (t === st.lastLine && WIN_LINES.length > 1); st.lastLine = t; return t; };
 export function postWin(uid, w) {
   const s = share[uid]; if (!s || !s.on || !U || !U.isOwner(uid)) return false;
   const pr = U.chatProfile(uid); if (!pr || !pr.name) return false;
   const coin = String((w && w.coin) || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8), side = w && w.side === "no" ? "no" : w && w.side === "yes" ? "yes" : null;
   const cost = Number(w && w.cost), paid = Number(w && w.paid), chance = Math.round(Number(w && w.chance) * 10) / 10;
   if (!coin || !side || !(cost > 0) || !(paid > cost) || !(chance > 0 && chance < 100)) return false;
-  const now = Date.now(), st = shared.get(uid) || { last: 0, tickers: [] }; if (w.ticker && st.tickers.includes(w.ticker)) return false; if (now - st.last < 15000) return false;
+  const now = Date.now(), st = shared.get(uid) || { last: 0, tickers: [] }; if (w.ticker && st.tickers.includes(w.ticker)) return false; if (w.placedAt && now - w.placedAt > 45 * 60000) return false;
   st.last = now; if (w.ticker) { st.tickers.push(w.ticker); if (st.tickers.length > 50) st.tickers.shift(); } shared.set(uid, st);
   const room = rooms[s.room] ? s.room : "na", r = rooms[room];
-  const m = { id: seq++, t: now, room, uid, h: idHash(uid), name: pr.name, since: pr.since, admin: U.isOwner(uid), text: "follow for dubs y'all, no bs 🙏🏼", lk: [], win: { coin, side, chance, cost: Math.round(cost * 100) / 100, paid: Math.round(paid * 100) / 100 } };
+  const m = { id: seq++, t: now, room, uid, h: idHash(uid), name: pr.name, since: pr.since, admin: U.isOwner(uid), text: pickComment(st), lk: [], win: { coin, side, chance, cost: Math.round(cost * 100) / 100, paid: Math.round(paid * 100) / 100 } };
   r.push(m); if (r.length > KEEP) r.shift(); append(room, m); return true;
 }
 export function mount(app, users, wrap) {

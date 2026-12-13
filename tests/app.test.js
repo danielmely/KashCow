@@ -248,6 +248,8 @@ test("win sharing: card is posted only when opted in, for real wins, once per ma
   assert.equal(chat.postWin("u1", { ...w, paid: 6.0 }), false, "losses never post");
   assert.equal(chat.postWin("u1", w), true);
   assert.equal(chat.postWin("u1", w), false, "same market not posted twice");
+  assert.equal(chat.postWin("u1", { ...w, ticker: "KXETH15M-X2" }), true, "every winning market posts, with no cool-down");
+  assert.equal(chat.postWin("u1", { ...w, ticker: "KXETH15M-X3", placedAt: Date.now() - 3 * 3600000 }), false, "old bets never post");
 });
 
 test("paper bot min cushion skips bets too close to the target, only for the admin", async () => {

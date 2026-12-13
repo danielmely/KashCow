@@ -222,7 +222,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
         held = Math.max(0, held - (rec.cost || 0));
         ev(`Real order: ${count} ${e.side.toUpperCase()} on ${e.ticker} at up to ${limit}¢ → ${rec.status}${rec.retried ? " (on retry)" : ""}, filled ${rec.filled}. Speed: ${rec.prepMs} ms checks + ${rec.orderMs} ms order.`);
         if (rec.filled > 0 && rec.cost) { const en = (S.ent ||= {}); en[e.ticker] = { c: Math.round(rec.cost / rec.filled), n: rec.filled, t: now(), b: botId }; const ks = Object.keys(en); if (ks.length > 3000) for (const k of ks.sort((x, y) => en[x].t - en[y].t).slice(0, ks.length - 3000)) delete en[k]; } // permanent per-bet entry price, so Reports can see it long after the recent-orders list has moved on
-        if (rec.filled > 0) { try { (S.tgOpen ||= {})[e.ticker] = now(); { const ti = (S.tgInfo ||= {})[e.ticker]; if (ti) ti.cost += rec.cost / 100; else S.tgInfo[e.ticker] = { side: e.side, cost: rec.cost / 100, c: Math.round(rec.cost / rec.filled) }; } save(); tell("trade", `🟢 ${e.side.toUpperCase()} $${(rec.cost / 100).toFixed(2)}`); } catch {} }
+        if (rec.filled > 0) { try { (S.tgOpen ||= {})[e.ticker] = now(); { const ti = (S.tgInfo ||= {})[e.ticker]; if (ti) ti.cost += rec.cost / 100; else S.tgInfo[e.ticker] = { side: e.side, cost: rec.cost / 100, c: Math.round(rec.cost / rec.filled), t: now() }; } save(); tell("trade", `🟢 ${e.side.toUpperCase()} $${(rec.cost / 100).toFixed(2)}`); } catch {} }
       } catch (err) {
         const m = String(err.message || err); rec.status = "error"; rec.error = m.slice(0, 160);
         if (/HTTP 409/.test(m)) { rec.status = "duplicate"; ev(`Order for ${e.ticker} ${e.tier} already placed (kept one).`); }
@@ -302,7 +302,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
       const t0 = open[r.ticker]; if (!t0) continue;
       if (num(r.market_exposure_dollars) !== 0 || !(Date.parse(r.last_updated_ts || r.settled_time) > t0)) continue;
       const p = Math.round((num(r.realized_pnl_dollars) - num(r.fees_paid_dollars)) * 100) / 100; const ti = (S.tgInfo || {})[r.ticker]; delete open[r.ticker]; if (S.tgInfo) delete S.tgInfo[r.ticker]; save();
-      if (p > 0 && ti) { try { onWin({ ticker: r.ticker, coin: (/^KX([A-Z]+?)15M/.exec(String(r.ticker || "")) || [])[1], side: ti.side, chance: ti.c, cost: ti.cost, paid: ti.cost + p }); } catch {} }
+      if (p > 0 && ti) { try { onWin({ ticker: r.ticker, coin: (/^KX([A-Z]+?)15M/.exec(String(r.ticker || "")) || [])[1], side: ti.side, chance: ti.c, cost: ti.cost, paid: ti.cost + p, placedAt: ti.t }); } catch {} }
       tell("settle", `${p >= 0 ? "✅ +" : "❌ -"}$${Math.abs(p).toFixed(2)}`);
     }
   }
