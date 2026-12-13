@@ -257,7 +257,7 @@ async function btcMarketLoop() {
 
 // ---- Bitcoin spot + volatility from Coinbase, an independent check on crypto bets ----
 let btc = { src: "Coinbase", spot: null, vol: 0.5, volSource: "assumed 50%", ts: 0 };
-async function getJson(url) { const r = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(10000) }); if (!r.ok) throw new Error(url + " " + r.status); return r.json(); }
+async function getJson(url) { const r = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(10000) }); if (!r.ok) { let b = ""; try { b = (await r.text()).slice(0, 80).replace(/\s+/g, " "); } catch {} throw new Error("HTTP " + r.status + " " + b + " " + url.replace(/^https?:\/\/[^/]+/, "")); } return r.json(); }
 // ---- Kalshi's CF Benchmarks feed: the actual BRTI index that Kalshi settles on (needs your Kalshi API key) ----
 // Set on Railway (never in code): KALSHI_KEY_ID and KALSHI_PRIVATE_KEY (the PEM text; \n escapes are fine).
 const brti = { on: false, ts: 0, err: null, msgs: 0 };
