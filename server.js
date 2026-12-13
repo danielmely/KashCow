@@ -707,6 +707,25 @@ async function cushionStudy() {
   return { out, sum };
 }
 { const flag = path.join(process.env.DATA_DIR || "./data", "cushion-study-v1.done"); const t = setTimeout(async () => { try { if (fs.existsSync(flag)) return; const r = await cushionStudy(); for (const b of r.out) console.log("CUSHION-STUDY " + JSON.stringify(b)); console.log("CUSHION-STUDY-SUMMARY " + JSON.stringify(r.sum)); fs.writeFileSync(flag, new Date().toISOString()); } catch (e) { console.log("CUSHION-STUDY failed " + e.message); } }, 260000); if (t.unref) t.unref(); }
+// One-time study: what a maximum entry price would have done for the bots the live accounts follow, plus the live combo bets so far. Logged as PRICECAP-STUDY lines.
+async function priceCapStudy() {
+  const ids = new Set(); for (const uid of users.allUserIds()) { try { const L = liveFor(uid).state; for (const id of L.botIds || []) ids.add(id); } catch {} }
+  const list = [], seen = new Set(), V = [0, 98, 96, 95, 93, 90];
+  for (const id0 of ids) {
+    const id = ppMeta[id0] || id0, pr = botmod.PRESETS[id], sv = saved.find((m) => m.id === id), cfg = pr ? pr.cfg : sv ? sv.tester : bots[id0] && bots[id0].state ? bots[id0].state.cfg : null, coin0 = assetFor(id0);
+    if (!cfg || !(cfg.kinds || []).length || cfg.kinds.includes("learner") || (cfg.combo && cfg.combo.on) || seen.has(id)) continue; seen.add(id);
+    list.push({ name: (pr ? pr.label : sv ? sv.name : id0.slice(0, 8)), cfg, coin: hist.coinOk(coin0) ? coin0 : "BTC" });
+  }
+  const f = (r) => ({ n: r.trades, ret: Math.round(r.ret * 1000) / 10, dd: Math.round((r.maxDrawdown || 0) * 1000) / 10, win: Math.round(r.winRate * 1000) / 10 }), out = [];
+  for (const x of list) {
+    await new Promise((r) => setImmediate(r));
+    try { const base = { ...x.cfg, coin: x.coin, days: 365, amount: 1000, tpAbs: 0, flip: 0, minZ: 0, maxPx: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0 }, smp = samplesWith(x.coin), row = { bot: x.name, coin: x.coin, v: {} }; for (const c of V) { const r = backtest(smp, { ...base, maxPx: c }); if (!r.trades && !c) throw new Error("no trades"); row.v["P" + c] = f(r); } out.push(row); } catch (e) { out.push({ bot: x.name, err: String(e.message || e).slice(0, 80) }); }
+  }
+  const combo = {}; for (const c of V) combo["P" + c] = { bets: 0, wins: 0, pnl: 0 };
+  for (const b of cbLoad()) for (const x of b.bets || []) { if (x.mode !== "live" || x.status !== "done") continue; for (const c of V) if (!c || x.askCents <= c) { const g = combo["P" + c]; g.bets++; if (x.pnl > 0) g.wins++; g.pnl = Math.round((g.pnl + (x.pnl || 0)) * 100) / 100; } }
+  return { out, combo };
+}
+{ const flag = path.join(process.env.DATA_DIR || "./data", "pricecap-study-v1.done"); const t = setTimeout(async () => { try { if (fs.existsSync(flag)) return; const r = await priceCapStudy(); for (const b of r.out) console.log("PRICECAP-STUDY " + JSON.stringify(b)); console.log("PRICECAP-STUDY-COMBOS " + JSON.stringify(r.combo)); fs.writeFileSync(flag, new Date().toISOString()); } catch (e) { console.log("PRICECAP-STUDY failed " + e.message); } }, 240000); if (t.unref) t.unref(); }
 // One-time study: sell once the index is back down to the target line (within a few dollars) with 1, 2 or 3 minutes left. Logged as TARGET-EXIT-STUDY lines.
 async function targetExitStudy() {
   const seen = new Set(), list = [];
