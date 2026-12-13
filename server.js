@@ -57,7 +57,11 @@ async function crawlOnce() {
       try {
         const u = new URL(BASE + "/events");
         u.searchParams.set("series_ticker", t); u.searchParams.set("status", "open"); u.searchParams.set("with_nested_markets", "true"); u.searchParams.set("limit", "50");
-        const j = await getJson(u.toString());
+        let j;
+        if (process.env.KALSHI_KEY_ID && process.env.KALSHI_PRIVATE_KEY) { // a signed request is limited per account instead of per shared server address
+          try { j = await kalshiGet("/events" + u.search); } catch (e2) { j = null; }
+        }
+        if (!j) j = await getJson(u.toString());
         for (const ev of j.events || []) ev.category = hist.CATEGORY;
         all.push(...flatten(j.events || []));
       } catch (e) { fails++; lastE = String((e && e.message) || e).slice(0, 120); }
@@ -69,7 +73,7 @@ async function crawlOnce() {
 }
 async function crawlLoop() {
   for (;;) {
-    try { await crawlOnce(); } catch (e) { live.err = String(e.message || e); console.error("crawl failed:", live.err); hist.yieldToLive(90000); }
+    try { await crawlOnce(); } catch (e) { live.err = String(e.message || e); console.error("crawl failed:", live.err); hist.yieldToLive(90000); if (/429/.test(live.err)) await new Promise((r) => setTimeout(r, 45000)); }
     await new Promise((r) => setTimeout(r, 15000));
   }
 }
