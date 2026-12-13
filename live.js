@@ -38,7 +38,7 @@ export const BUCKETS = [[0, 70, "70¢ or less"], [71, 80, "71–80¢"], [81, 85,
 export const bucketOf = (c) => BUCKETS.findIndex(([a, b]) => c >= a && c <= b);
 export const hourET = (ms) => Math.floor((((ms - 5 * 3600000) % 86400000) + 86400000) % 86400000 / 3600000); // 0-23, US Eastern standard time like the rest of the app
 export const coinOfTicker = (tk) => /^KXETH/.test(tk) ? "ETH" : /^KXSOL/.test(tk) ? "SOL" : /^KXXRP/.test(tk) ? "XRP" : /^KXDOGE/.test(tk) ? "DOGE" : /^KXBTC/.test(tk) ? "BTC" : "";
-export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTickers = null, ledger = () => {}, guard = { check: () => null }, entitled = () => true, newsBlocked = () => null, state = loadLive(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now() }) {
+export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTickers = null, ledger = () => {}, guard = { check: () => null }, entitled = () => true, newsBlocked = () => null, onWin = () => {}, state = loadLive(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now() }) {
   const S = state;
   if (!Array.isArray(S.botIds)) S.botIds = S.botId ? [S.botId] : []; // older saved state followed a single bot
   const MAX_BOTS = 10;
@@ -222,7 +222,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
         held = Math.max(0, held - (rec.cost || 0));
         ev(`Real order: ${count} ${e.side.toUpperCase()} on ${e.ticker} at up to ${limit}¢ → ${rec.status}${rec.retried ? " (on retry)" : ""}, filled ${rec.filled}. Speed: ${rec.prepMs} ms checks + ${rec.orderMs} ms order.`);
         if (rec.filled > 0 && rec.cost) { const en = (S.ent ||= {}); en[e.ticker] = { c: Math.round(rec.cost / rec.filled), n: rec.filled, t: now(), b: botId }; const ks = Object.keys(en); if (ks.length > 3000) for (const k of ks.sort((x, y) => en[x].t - en[y].t).slice(0, ks.length - 3000)) delete en[k]; } // permanent per-bet entry price, so Reports can see it long after the recent-orders list has moved on
-        if (rec.filled > 0) { try { (S.tgOpen ||= {})[e.ticker] = now(); save(); tell("trade", `🟢 ${e.side.toUpperCase()} $${(rec.cost / 100).toFixed(2)}`); } catch {} }
+        if (rec.filled > 0) { try { (S.tgOpen ||= {})[e.ticker] = now(); { const ti = (S.tgInfo ||= {})[e.ticker]; if (ti) ti.cost += rec.cost / 100; else S.tgInfo[e.ticker] = { side: e.side, cost: rec.cost / 100, c: Math.round(rec.cost / rec.filled) }; } save(); tell("trade", `🟢 ${e.side.toUpperCase()} $${(rec.cost / 100).toFixed(2)}`); } catch {} }
       } catch (err) {
         const m = String(err.message || err); rec.status = "error"; rec.error = m.slice(0, 160);
         if (/HTTP 409/.test(m)) { rec.status = "duplicate"; ev(`Order for ${e.ticker} ${e.tier} already placed (kept one).`); }
@@ -296,12 +296,13 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
   let tgLast = 0;
   async function settleCheck() { // tell the user how each bot trade finished (only for trades this run announced)
     const open = S.tgOpen || {}, ks = Object.keys(open); if (!ks.length || now() - tgLast < 45000) return; tgLast = now();
-    for (const k of ks) if (now() - open[k] > 4 * 3600000) delete open[k];
+    for (const k of ks) if (now() - open[k] > 4 * 3600000) { delete open[k]; if (S.tgInfo) delete S.tgInfo[k]; }
     await pnl(40000); const num = (x) => { const n = Number(x); return Number.isFinite(n) ? n : 0; };
     for (const r of rowsCache || []) {
       const t0 = open[r.ticker]; if (!t0) continue;
       if (num(r.market_exposure_dollars) !== 0 || !(Date.parse(r.last_updated_ts || r.settled_time) > t0)) continue;
-      const p = Math.round((num(r.realized_pnl_dollars) - num(r.fees_paid_dollars)) * 100) / 100; delete open[r.ticker]; save();
+      const p = Math.round((num(r.realized_pnl_dollars) - num(r.fees_paid_dollars)) * 100) / 100; const ti = (S.tgInfo || {})[r.ticker]; delete open[r.ticker]; if (S.tgInfo) delete S.tgInfo[r.ticker]; save();
+      if (p > 0 && ti) { try { onWin({ ticker: r.ticker, coin: (/^KX([A-Z]+?)15M/.exec(String(r.ticker || "")) || [])[1], side: ti.side, chance: ti.c, cost: ti.cost, paid: ti.cost + p }); } catch {} }
       tell("settle", `${p >= 0 ? "✅ +" : "❌ -"}$${Math.abs(p).toFixed(2)}`);
     }
   }

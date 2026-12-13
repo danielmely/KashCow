@@ -236,3 +236,16 @@ test("target exit: selling when the index falls back to the target line cuts a l
   const off = backtest(samples, base), on = backtest(samples, { ...base, xg: 3, xgap: 0.01 });
   assert.ok(off.trades > 0 && on.pnl > off.pnl, "exiting at the target line loses less than holding to the end: " + off.pnl + " -> " + on.pnl);
 });
+
+test("win sharing: card is posted only when opted in, for real wins, once per market", async () => {
+  const chat = await import("../chat.js");
+  const handlers = {}; const app = { get: (p, ...f) => (handlers["GET " + p] = f[f.length - 1]), post: (p, ...f) => (handlers["POST " + p] = f[f.length - 1]), use() {}, delete() {} };
+  const users = { requireUser: (q, r, n) => n && n(), requireOwner() {}, isOwner: () => false, chatProfile: () => ({ name: "dxnny", since: 1 }) };
+  try { chat.mount(app, users, (f) => f); } catch {}
+  const w = { ticker: "KXETH15M-X1", coin: "ETH", side: "yes", chance: 93.5, cost: 6.57, paid: 6.95 };
+  assert.equal(chat.postWin("u1", w), false, "off by default");
+  if (handlers["POST /api/chat/share"]) { let out; handlers["POST /api/chat/share"]({ uid: "u1", body: { on: true, room: "na" } }, { status: () => ({ json: (x) => (out = x) }), json: (x) => (out = x) }); assert.ok(out.ok); }
+  assert.equal(chat.postWin("u1", { ...w, paid: 6.0 }), false, "losses never post");
+  assert.equal(chat.postWin("u1", w), true);
+  assert.equal(chat.postWin("u1", w), false, "same market not posted twice");
+});

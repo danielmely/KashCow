@@ -19,9 +19,31 @@ export const hasLink = (t) => { const x = String(t).normalize("NFKC").replace(/[
   return /(https?|ftp|mailto|data|file|tg|ws)\s*:/.test(x) || /\bwww\s*\./.test(x) || /\/\//.test(x) || /@[a-z0-9_]{3,}/.test(x) || new RegExp("[a-z0-9-]\\s{0,2}(\\.|\\(dot\\)|\\[dot\\]|\\bdot\\b)\\s{0,2}(" + TLD + ")\\b").test(x) || /\b(t\.me|bit\.ly|discord\.gg)\b/.test(x); };
 const likeT = new Map();
 const last = new Map(); // uid -> recent send times
+// Win sharing: a member can switch on "share my wins" and each winning real-money bet is posted to the lobby they chose as a small card.
+let U = null; const shareFile = () => path.join(dir(), "chat-share.json"); let share = {}; try { share = JSON.parse(fs.readFileSync(shareFile(), "utf8")); } catch {}
+const saveShare = () => { try { fs.mkdirSync(dir(), { recursive: true }); fs.writeFileSync(shareFile(), JSON.stringify(share)); } catch (e) { console.error("chat:", e.message); } };
+const shared = new Map(); // uid -> {last, tickers}
+export function postWin(uid, w) {
+  const s = share[uid]; if (!s || !s.on || !U) return false;
+  const pr = U.chatProfile(uid); if (!pr || !pr.name) return false;
+  const coin = String((w && w.coin) || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8), side = w && w.side === "no" ? "no" : w && w.side === "yes" ? "yes" : null;
+  const cost = Number(w && w.cost), paid = Number(w && w.paid), chance = Math.round(Number(w && w.chance) * 10) / 10;
+  if (!coin || !side || !(cost > 0) || !(paid > cost) || !(chance > 0 && chance < 100)) return false;
+  const now = Date.now(), st = shared.get(uid) || { last: 0, tickers: [] }; if (w.ticker && st.tickers.includes(w.ticker)) return false; if (now - st.last < 15000) return false;
+  st.last = now; if (w.ticker) { st.tickers.push(w.ticker); if (st.tickers.length > 50) st.tickers.shift(); } shared.set(uid, st);
+  const room = rooms[s.room] ? s.room : "na", r = rooms[room];
+  const m = { id: seq++, t: now, room, uid, h: idHash(uid), name: pr.name, since: pr.since, admin: U.isOwner(uid), text: "Win +$" + (paid - cost).toFixed(2) + " on " + coin, lk: [], win: { coin, side, chance, cost: Math.round(cost * 100) / 100, paid: Math.round(paid * 100) / 100 } };
+  r.push(m); if (r.length > KEEP) r.shift(); append(room, m); return true;
+}
 export function mount(app, users, wrap) {
-  load();
-  const pub = (m) => ({ id: m.id, t: m.t, name: m.name, since: m.since, h: m.h, admin: !!m.admin, text: m.text, lk: (m.lk || []).length, re: m.re || null });
+  load(); U = users;
+  app.get("/api/chat/share", users.requireUser, (req, res) => { const s = share[req.uid] || {}; res.json({ on: !!s.on, room: rooms[s.room] ? s.room : "na" }); });
+  app.post("/api/chat/share", users.requireUser, (req, res) => {
+    const b = req.body || {}, on = !!b.on, room = rooms[b.room] && b.room !== "help" ? b.room : "na";
+    if (on) { const pr = users.chatProfile(req.uid); if (!pr || !pr.name) return res.status(400).json({ error: "Pick a chat name first." }); }
+    share[req.uid] = { on, room }; saveShare(); res.json({ ok: true, on, room });
+  });
+  const pub = (m) => ({ id: m.id, t: m.t, name: m.name, since: m.since, h: m.h, admin: !!m.admin, text: m.text, lk: (m.lk || []).length, re: m.re || null, win: m.win || null });
   app.get("/api/chat/rooms", users.requireUser, (req, res) => {
     const now = Date.now();
     res.json({ profile: users.chatProfile(req.uid), rooms: ROOMS.map(([id, name, emoji]) => ({ id, name, emoji, active: new Set(rooms[id].filter((m) => now - m.t < 3600e3).map((m) => m.h)).size, last: rooms[id].length ? rooms[id][rooms[id].length - 1].t : null })) });
