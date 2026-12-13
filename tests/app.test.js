@@ -227,3 +227,12 @@ test("entry cushion filter: minZ skips bets that sit close to the target and kee
   const off = backtest(samples, base), on = backtest(samples, { ...base, minZ: 1.5 });
   assert.ok(off.trades > 0 && on.trades > 0 && on.trades < off.trades, "the filter removes some bets but not all: " + off.trades + " -> " + on.trades);
 });
+
+test("target exit: selling when the index falls back to the target line cuts a late reversal loss", async () => {
+  const { backtest } = await import("../backtest.js");
+  const mk = (i) => { const b = Array.from({ length: 31 }, (_, k) => 100.5 + 0.02 * Math.sin(k * 1.3)); b[2] = 100; b[1] = 99.9; const p = new Array(31).fill(255); for (let k = 1; k <= 14; k++) p[k] = k <= 2 ? 40 : 80; return { b, p, tg: 100, won: false, close: 1.7e9 + i * 900 }; };
+  const samples = Array.from({ length: 300 }, (_, i) => mk(i));
+  const base = { kinds: ["favorite"], minutes: [4], days: 9999, now: (1.7e9 + 300 * 900 + 10) * 1000, sizeMode: "fixed", fixed: 10 };
+  const off = backtest(samples, base), on = backtest(samples, { ...base, xg: 3, xgap: 0.01 });
+  assert.ok(off.trades > 0 && on.pnl > off.pnl, "exiting at the target line loses less than holding to the end: " + off.pnl + " -> " + on.pnl);
+});

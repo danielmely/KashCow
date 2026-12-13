@@ -707,6 +707,29 @@ async function cushionStudy() {
   return { out, sum };
 }
 { const flag = path.join(process.env.DATA_DIR || "./data", "cushion-study-v1.done"); const t = setTimeout(async () => { try { if (fs.existsSync(flag)) return; const r = await cushionStudy(); for (const b of r.out) console.log("CUSHION-STUDY " + JSON.stringify(b)); console.log("CUSHION-STUDY-SUMMARY " + JSON.stringify(r.sum)); fs.writeFileSync(flag, new Date().toISOString()); } catch (e) { console.log("CUSHION-STUDY failed " + e.message); } }, 260000); if (t.unref) t.unref(); }
+// One-time study: sell once the index is back down to the target line (within a few dollars) with 1, 2 or 3 minutes left. Logged as TARGET-EXIT-STUDY lines.
+async function targetExitStudy() {
+  const seen = new Set(), list = [];
+  const add = (name, cfg, coin) => { if (!cfg || !(cfg.kinds || []).length || cfg.kinds.includes("learner") || (cfg.combo && cfg.combo.on)) return; const c = hist.coinOk(coin) ? coin : "BTC", key = JSON.stringify([c, cfg.kinds, cfg.minutes, cfg.kp, cfg.sides, cfg.sizeMode, cfg.fixed, cfg.pct, cfg.maxBet, cfg.stack, cfg.tp]); if (seen.has(key) || list.length >= 80) return; seen.add(key); list.push({ name, cfg, coin: c }); };
+  for (const [k, pr] of Object.entries(botmod.PRESETS)) add("preset " + pr.label, pr.cfg, pr.asset || "BTC");
+  for (const m of saved) add("saved " + m.name, m.tester, (m.tester || {}).coin);
+  for (const [id, b] of Object.entries(bots)) if (!botmod.PRESETS[id] && !ppMeta[id] && !saved.some((m) => m.id === id)) add("custom " + id.slice(0, 8), b.state.cfg, assetFor(id));
+  const V = [["T1", { xg: 1, xgap: 0.01 }], ["T2", { xg: 2, xgap: 0.01 }], ["T3", { xg: 3, xgap: 0.01 }], ["T1w", { xg: 1, xgap: 10 }], ["T2w", { xg: 2, xgap: 10 }], ["T3w", { xg: 3, xgap: 10 }]];
+  const out = [], agg = Object.fromEntries(V.map(([k]) => [k, { n: 0, better: 0, worse: 0, dRet: 0, dDd: 0, dN: 0 }]));
+  const f = (r) => ({ n: r.trades, ret: Math.round(r.ret * 1000) / 10, dd: Math.round((r.maxDrawdown || 0) * 1000) / 10, win: Math.round(r.winRate * 1000) / 10 });
+  for (const x of list) {
+    await new Promise((r) => setImmediate(r));
+    try {
+      const base = { ...x.cfg, coin: x.coin, days: 365, amount: 1000, tpAbs: 0, flip: 0, xg: 0, minZ: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0 }, smp = samplesWith(x.coin), h = backtest(smp, base); if (!h.trades) continue;
+      const a = f(h), row = { bot: x.name, coin: x.coin, base: a, v: {} };
+      for (const [k, o] of V) { await new Promise((r) => setImmediate(r)); const r = f(backtest(smp, { ...base, ...o })); row.v[k] = { n: r.n, win: r.win, ret: r.ret, dd: r.dd }; const g = agg[k]; g.n++; g.dRet += r.ret - a.ret; g.dDd += r.dd - a.dd; g.dN += a.n ? (r.n - a.n) / a.n : 0; if (r.ret > a.ret + 0.05) g.better++; else if (r.ret < a.ret - 0.05) g.worse++; }
+      out.push(row);
+    } catch (e) { out.push({ bot: x.name, err: String(e.message || e).slice(0, 80) }); }
+  }
+  const sum = Object.fromEntries(Object.entries(agg).map(([k, g]) => [k, { bots: g.n, better: g.better, worse: g.worse, same: g.n - g.better - g.worse, avgRetChangePts: g.n ? Math.round((g.dRet / g.n) * 10) / 10 : 0, avgDrawdownChangePts: g.n ? Math.round((g.dDd / g.n) * 10) / 10 : 0, avgTradesChangePct: g.n ? Math.round((g.dN / g.n) * 100) : 0 }]));
+  return { out, sum };
+}
+{ const flag = path.join(process.env.DATA_DIR || "./data", "target-exit-study-v1.done"); const t = setTimeout(async () => { try { if (fs.existsSync(flag)) return; const r = await targetExitStudy(); for (const b of r.out) console.log("TARGET-EXIT-STUDY " + JSON.stringify(b)); console.log("TARGET-EXIT-STUDY-SUMMARY " + JSON.stringify(r.sum)); fs.writeFileSync(flag, new Date().toISOString()); } catch (e) { console.log("TARGET-EXIT-STUDY failed " + e.message); } }, 280000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "flip-study-v5.done"); const t = setTimeout(() => { try { if (fs.existsSync(flag)) return; const r = flipStudy5(); for (const b of r.out) console.log("FLIP-STUDY5 " + JSON.stringify(b)); console.log("FLIP-STUDY5-SUMMARY " + JSON.stringify(r.sum)); fs.writeFileSync(flag, new Date().toISOString()); } catch (e) { console.log("FLIP-STUDY5 failed " + e.message); } }, 200000); if (t.unref) t.unref(); }
 
 async function flipSearch6() {
