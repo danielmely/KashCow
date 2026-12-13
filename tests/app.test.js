@@ -240,7 +240,7 @@ test("target exit: selling when the index falls back to the target line cuts a l
 test("win sharing: card is posted only when opted in, for real wins, once per market", async () => {
   const chat = await import("../chat.js");
   const handlers = {}; const app = { get: (p, ...f) => (handlers["GET " + p] = f[f.length - 1]), post: (p, ...f) => (handlers["POST " + p] = f[f.length - 1]), use() {}, delete() {} };
-  const users = { requireUser: (q, r, n) => n && n(), requireOwner() {}, isOwner: () => false, chatProfile: () => ({ name: "dxnny", since: 1 }) };
+  const users = { requireUser: (q, r, n) => n && n(), requireOwner() {}, isOwner: () => true, chatProfile: () => ({ name: "dxnny", since: 1 }) };
   try { chat.mount(app, users, (f) => f); } catch {}
   const w = { ticker: "KXETH15M-X1", coin: "ETH", side: "yes", chance: 93.5, cost: 6.57, paid: 6.95 };
   assert.equal(chat.postWin("u1", w), false, "off by default");

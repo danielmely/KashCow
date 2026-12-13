@@ -24,7 +24,7 @@ let U = null; const shareFile = () => path.join(dir(), "chat-share.json"); let s
 const saveShare = () => { try { fs.mkdirSync(dir(), { recursive: true }); fs.writeFileSync(shareFile(), JSON.stringify(share)); } catch (e) { console.error("chat:", e.message); } };
 const shared = new Map(); // uid -> {last, tickers}
 export function postWin(uid, w) {
-  const s = share[uid]; if (!s || !s.on || !U) return false;
+  const s = share[uid]; if (!s || !s.on || !U || !U.isOwner(uid)) return false;
   const pr = U.chatProfile(uid); if (!pr || !pr.name) return false;
   const coin = String((w && w.coin) || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8), side = w && w.side === "no" ? "no" : w && w.side === "yes" ? "yes" : null;
   const cost = Number(w && w.cost), paid = Number(w && w.paid), chance = Math.round(Number(w && w.chance) * 10) / 10;
@@ -37,8 +37,8 @@ export function postWin(uid, w) {
 }
 export function mount(app, users, wrap) {
   load(); U = users;
-  app.get("/api/chat/share", users.requireUser, (req, res) => { const s = share[req.uid] || {}; res.json({ on: !!s.on, room: rooms[s.room] ? s.room : "na" }); });
-  app.post("/api/chat/share", users.requireUser, (req, res) => {
+  app.get("/api/chat/share", users.requireOwner, (req, res) => { const s = share[req.uid] || {}; res.json({ on: !!s.on, room: rooms[s.room] ? s.room : "na" }); });
+  app.post("/api/chat/share", users.requireOwner, (req, res) => {
     const b = req.body || {}, on = !!b.on, room = rooms[b.room] && b.room !== "help" ? b.room : "na";
     if (on) { const pr = users.chatProfile(req.uid); if (!pr || !pr.name) return res.status(400).json({ error: "Pick a chat name first." }); }
     share[req.uid] = { on, room }; saveShare(); res.json({ ok: true, on, room });
