@@ -707,6 +707,7 @@ async function cushionStudy() {
   return { out, sum };
 }
 { const flag = path.join(process.env.DATA_DIR || "./data", "cushion-study-v1.done"); const t = setTimeout(async () => { try { if (fs.existsSync(flag)) return; const r = await cushionStudy(); for (const b of r.out) console.log("CUSHION-STUDY " + JSON.stringify(b)); console.log("CUSHION-STUDY-SUMMARY " + JSON.stringify(r.sum)); fs.writeFileSync(flag, new Date().toISOString()); } catch (e) { console.log("CUSHION-STUDY failed " + e.message); } }, 260000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "eth4m-cap-v1.done"); const t = setTimeout(() => { try { if (fs.existsSync(flag)) return; const m = saved.find((x) => /^ETH Trend 1\.5x 4m$/i.test(String(x.name || "").trim())); if (!m) { console.log("ETH4M-CAP bot not found"); return; } const nt = { ...(m.tester || {}), maxPx: 95 }; if (botBusy(m.id)) { m.pending = nt; saveSaved(); } else applySaved(m, nt); console.log("ETH4M-CAP set 95 on " + m.id + (botBusy(m.id) ? " (pending)" : "")); fs.writeFileSync(flag, new Date().toISOString()); } catch (e) { console.log("ETH4M-CAP failed " + e.message); } }, 30000); if (t.unref) t.unref(); }
 // One-time study: what a maximum entry price would have done for the bots the live accounts follow, plus the live combo bets so far. Logged as PRICECAP-STUDY lines.
 async function priceCapStudy() {
   const ids = new Set(); for (const uid of users.allUserIds()) { try { const L = liveFor(uid).state; for (const id of L.botIds || []) ids.add(id); } catch {} }

@@ -260,3 +260,12 @@ test("paper bot min cushion skips bets too close to the target, only for the adm
   assert.equal(run({ ...cfg, minZ: 1 }, true), 0, "1σ cushion at the target line: skipped");
   assert.equal(run({ ...cfg, minZ: 1 }, false), 1, "a standard user's setting is ignored");
 });
+
+test("paper bot price limit skips bets that cost more than the limit", async () => {
+  const bm = await import("../bot.js"), now = 1.8e12, mkt = { ticker: "KXETH15M-TP", close: now + 297000, yesAsk: 97, noAsk: 5, spot: 100, target: 100, vol: 0.001 };
+  const cfg = { kinds: ["favorite"], minutes: [5], kp: { favorite: { lo: 1, hi: 99 } }, sizeMode: "fixed", fixed: 5, sides: "both" };
+  const run = (c) => { const b = bm.createBot({ state: bm.newState(100) }); b.setStrategy({ mode: "preset", cfg: c }); b.setEnabled(true); b.step(now, mkt); b.step(now + 1600, mkt); return b.state.lots.length; };
+  assert.equal(run(cfg), 1, "no limit: bets at 97¢");
+  assert.equal(run({ ...cfg, maxPx: 95 }), 0, "95¢ limit: skipped");
+  assert.equal(bm.PRESETS.eth15.cfg.maxPx, 95);
+});
