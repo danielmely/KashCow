@@ -1223,7 +1223,7 @@ app.get("/api/admin/analyst/scan", users.requireOwner, wrap(async (req, res) => 
 }));
 const CRISK_FILE = () => path.join(process.env.DATA_DIR || "./data", "combo-risk.json");
 let crisk = null; const etDay = (t) => new Date(t || Date.now()).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-const cbRisk = () => { if (!crisk) { try { crisk = JSON.parse(fs.readFileSync(CRISK_FILE(), "utf8")); } catch { crisk = {}; } crisk = { perBetCap: 5, maxOpen: 25, dailyLoss: 20, profitGoal: 0, minCombo: 70, ...crisk }; } return crisk; };
+const cbRisk = () => { if (!crisk) { try { crisk = JSON.parse(fs.readFileSync(CRISK_FILE(), "utf8")); } catch { crisk = {}; } crisk = { perBetCap: 5, maxOpen: 25, dailyLoss: 20, profitGoal: 0, minCombo: 70, maxPrice: 95, ...crisk }; } return crisk; };
 const cbRiskSave = () => { try { fs.writeFileSync(CRISK_FILE(), JSON.stringify(crisk)); } catch {} };
 const cbLiveToday = () => { let pnl = 0, open = 0, n = 0; const d = etDay(); for (const b of cbLoad()) for (const x of b.bets) { if (x.mode !== "live") continue; if (x.status === "open") open += x.cost || 0; if (x.status === "done" && etDay(x.closeAt) === d) { pnl += x.pnl || 0; n++; } } const rk = cbRisk(); return { pnl: Math.round(pnl * 100) / 100, open: Math.round(open * 100) / 100, n, halt: rk.dailyLoss > 0 && pnl <= -rk.dailyLoss ? "loss" : rk.profitGoal > 0 && pnl >= rk.profitGoal ? "profit" : "" }; };
 app.get("/api/admin/kcombo/risk", users.requireOwner, (_req, res) => res.json({ risk: cbRisk(), today: cbLiveToday(), on: cbLoad().filter((b) => b.mode === "live" && b.on).length }));
@@ -1231,7 +1231,7 @@ app.post("/api/admin/kcombo/risk", users.requireOwner, wrap(async (req, res) => 
   const b = req.body || {}, rk = cbRisk();
   if (b.action === "kill") { for (const x of cbLoad()) if (x.mode === "live") x.on = false; cbSave(); try { const send = comboSend(req.uid), l = await send("GET", "/communications/rfqs?status=open"); for (const r of l.rfqs || []) { try { await send("DELETE", "/communications/rfqs/" + encodeURIComponent(r.id || r.rfq_id)); } catch {} } } catch {} console.log("COMBO-BOT kill switch"); return res.json({ ok: true }); }
   const n = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
-  rk.perBetCap = n(b.perBetCap, rk.perBetCap, 1, 500); rk.maxOpen = n(b.maxOpen, rk.maxOpen, 1, 5000); rk.dailyLoss = n(b.dailyLoss, rk.dailyLoss, 0, 5000); rk.profitGoal = n(b.profitGoal, rk.profitGoal, 0, 5000); rk.minCombo = n(b.minCombo, rk.minCombo, 0, 99);
+  rk.perBetCap = n(b.perBetCap, rk.perBetCap, 1, 500); rk.maxOpen = n(b.maxOpen, rk.maxOpen, 1, 5000); rk.dailyLoss = n(b.dailyLoss, rk.dailyLoss, 0, 5000); rk.profitGoal = n(b.profitGoal, rk.profitGoal, 0, 5000); rk.minCombo = n(b.minCombo, rk.minCombo, 0, 99); rk.maxPrice = n(b.maxPrice, rk.maxPrice, 0, 99);
   cbRiskSave(); res.json({ ok: true, risk: rk });
 }));
 let cbBusy = false;
@@ -1263,6 +1263,7 @@ async function cbTick() {
           if (lt.open + stake > rk.maxOpen) { why(bot, "maxOpen"); continue; }
           if ((bot.spent[day] || 0) + stake > bot.dailyCap) { why(bot, "dailyCap"); continue; }
           const q = await comboDoQuote(bot.uid, legs.map((l) => ({ coin: l.coin, side: l.side })), stake);
+          if (rk.maxPrice > 0 && q.askCents > rk.maxPrice) { retry = true; why(bot, "priceCap"); console.log("COMBO-BOT skip over max price " + JSON.stringify({ bot: bot.name, ask: q.askCents, max: rk.maxPrice })); continue; }
           if (q.askCents > q.multCents * (1 + bot.maxExtra / 100) || q.cost + (bot.spent[day] || 0) > bot.dailyCap || q.cost + lt.open > rk.maxOpen) { retry = true; why(bot, "priceTooHigh"); console.log("COMBO-BOT skip " + JSON.stringify({ bot: bot.name, ask: q.askCents, mult: q.multCents, max: bot.maxExtra })); continue; }
           const r = await comboDoBet(bot.uid, q.token); bot.spent[day] = (bot.spent[day] || 0) + r.cost;
           bot.bets.push({ t: now, closeAt: r.closeAt, legs, p: Math.round(p * 10) / 10, cost: r.cost, contracts: r.contracts, askCents: q.askCents, mode: "live", status: "open" }); console.log("COMBO-BOT live " + JSON.stringify({ bot: bot.name, ask: q.askCents, cost: r.cost }));
