@@ -217,3 +217,13 @@ test("flip guard what-if: logs what the guard would have sold for, without selli
   const log = b.state.flipLog && b.state.flipLog[0]; assert.ok(log, "a what-if entry is logged when the bet settles");
   assert.ok(log.w[0.25].pnl < log.held, "holding to a win beats selling early here");
 });
+
+test("entry cushion filter: minZ skips bets that sit close to the target and keeps far ones", async () => {
+  const { backtest } = await import("../backtest.js");
+  const mk = (i, off) => { const b = Array.from({ length: 31 }, () => 100 + off); const p = new Array(31).fill(255); for (let k = 1; k <= 14; k++) p[k] = 80; return { b, p, tg: 100, won: true, close: 1.7e9 + i * 900 }; };
+  const near = Array.from({ length: 150 }, (_, i) => mk(i, 0.01)), far = Array.from({ length: 150 }, (_, i) => mk(150 + i, 0.5));
+  for (const s of [...near, ...far]) for (let k = 0; k < 31; k++) s.b[k] += 0.02 * Math.sin(k * 1.3 + s.close); // some movement so volatility is measurable
+  const samples = [...near, ...far], base = { kinds: ["favorite"], minutes: [4], days: 9999, now: (1.7e9 + 300 * 900 + 10) * 1000, sizeMode: "fixed", fixed: 10 };
+  const off = backtest(samples, base), on = backtest(samples, { ...base, minZ: 1.5 });
+  assert.ok(off.trades > 0 && on.trades > 0 && on.trades < off.trades, "the filter removes some bets but not all: " + off.trades + " -> " + on.trades);
+});
