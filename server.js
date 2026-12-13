@@ -712,6 +712,7 @@ async function cushionStudy() {
   for (const b of cbLoad()) { const R = b.rule || {}, live = (b.bets || []).filter((x) => x.status === "done"), row = { bot: b.name, mode: b.mode, maxExtra: b.maxExtra, rule: { coins: (R.coins || []).join("+"), n: R.n, k: [R.kmin, R.kmax], minLeg: R.minLeg, minCombo: R.minCombo, mode: R.mode }, actual: { bets: live.length, wins: live.filter((x) => x.pnl > 0).length, pnl: Math.round(live.reduce((a, x) => a + (x.pnl || 0), 0) * 100) / 100 }, test: {} };
     for (const mk of [0, Number(b.maxExtra) || 3]) { const j = run({ coins: (R.coins || []).join(","), n: R.n, kmin: R.kmin, kmax: R.kmax, minLeg: R.minLeg, minCombo: R.minCombo, markup: mk, bet: 10, mode: R.mode, maxCombos: R.maxCombos }); row.test["m" + mk] = j && j.wins ? j.wins.filter((w) => w.days === 90 || w.days === 365).map((w) => ({ d: w.days, bets: w.bets, win: w.win, roi: w.roi, avgPx: w.avgPrice, drop: w.maxDrop })) : j; }
     console.log("COMBO-RULE-STUDY " + JSON.stringify(row)); } } catch (e) { console.log("COMBO-RULE-STUDY failed " + e.message); } }, 200000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "combo-fwd-test-v1.done"); const t = setTimeout(() => { try { if (fs.existsSync(flag)) return; for (const b of cbLoad()) if (b.rule) b.rule.bet = 1; cbSave(); const rk = cbRisk(); rk.maxBets = 50; cbRiskSave(); fs.writeFileSync(flag, "1"); console.log("COMBO-FWD-TEST every combo bot set to $1, stop at 50 bets"); } catch (e) { console.log("COMBO-FWD-TEST failed " + e.message); } }, 20000); if (t.unref) t.unref(); }
 // One-time study: what a maximum entry price would have done for the bots the live accounts follow, plus the live combo bets so far. Logged as PRICECAP-STUDY lines.
 async function priceCapStudy() {
   const ids = new Set(); for (const uid of users.allUserIds()) { try { const L = liveFor(uid).state; for (const id of L.botIds || []) ids.add(id); } catch {} }
@@ -1247,7 +1248,7 @@ app.get("/api/admin/analyst/scan", users.requireOwner, wrap(async (req, res) => 
 }));
 const CRISK_FILE = () => path.join(process.env.DATA_DIR || "./data", "combo-risk.json");
 let crisk = null; const etDay = (t) => new Date(t || Date.now()).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-const cbRisk = () => { if (!crisk) { try { crisk = JSON.parse(fs.readFileSync(CRISK_FILE(), "utf8")); } catch { crisk = {}; } crisk = { perBetCap: 5, maxOpen: 25, dailyLoss: 20, profitGoal: 0, minCombo: 70, maxPrice: 0, ...crisk }; } return crisk; };
+const cbRisk = () => { if (!crisk) { try { crisk = JSON.parse(fs.readFileSync(CRISK_FILE(), "utf8")); } catch { crisk = {}; } crisk = { perBetCap: 5, maxOpen: 25, dailyLoss: 20, profitGoal: 0, minCombo: 70, maxPrice: 0, maxBets: 0, ...crisk }; } return crisk; };
 const cbRiskSave = () => { try { fs.writeFileSync(CRISK_FILE(), JSON.stringify(crisk)); } catch {} };
 const cbLiveToday = () => { let pnl = 0, open = 0, n = 0; const d = etDay(); for (const b of cbLoad()) for (const x of b.bets) { if (x.mode !== "live") continue; if (x.status === "open") open += x.cost || 0; if (x.status === "done" && etDay(x.closeAt) === d) { pnl += x.pnl || 0; n++; } } const rk = cbRisk(); return { pnl: Math.round(pnl * 100) / 100, open: Math.round(open * 100) / 100, n, halt: rk.dailyLoss > 0 && pnl <= -rk.dailyLoss ? "loss" : rk.profitGoal > 0 && pnl >= rk.profitGoal ? "profit" : "" }; };
 app.get("/api/admin/kcombo/risk", users.requireOwner, (_req, res) => res.json({ risk: cbRisk(), today: cbLiveToday(), on: cbLoad().filter((b) => b.mode === "live" && b.on).length }));
@@ -1255,7 +1256,7 @@ app.post("/api/admin/kcombo/risk", users.requireOwner, wrap(async (req, res) => 
   const b = req.body || {}, rk = cbRisk();
   if (b.action === "kill") { for (const x of cbLoad()) if (x.mode === "live") x.on = false; cbSave(); try { const send = comboSend(req.uid), l = await send("GET", "/communications/rfqs?status=open"); for (const r of l.rfqs || []) { try { await send("DELETE", "/communications/rfqs/" + encodeURIComponent(r.id || r.rfq_id)); } catch {} } } catch {} console.log("COMBO-BOT kill switch"); return res.json({ ok: true }); }
   const n = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
-  rk.perBetCap = n(b.perBetCap, rk.perBetCap, 1, 500); rk.maxOpen = n(b.maxOpen, rk.maxOpen, 1, 5000); rk.dailyLoss = n(b.dailyLoss, rk.dailyLoss, 0, 5000); rk.profitGoal = n(b.profitGoal, rk.profitGoal, 0, 5000); rk.minCombo = n(b.minCombo, rk.minCombo, 0, 99); rk.maxPrice = n(b.maxPrice, rk.maxPrice, 0, 99);
+  rk.perBetCap = n(b.perBetCap, rk.perBetCap, 1, 500); rk.maxOpen = n(b.maxOpen, rk.maxOpen, 1, 5000); rk.dailyLoss = n(b.dailyLoss, rk.dailyLoss, 0, 5000); rk.profitGoal = n(b.profitGoal, rk.profitGoal, 0, 5000); rk.minCombo = n(b.minCombo, rk.minCombo, 0, 99); rk.maxPrice = n(b.maxPrice, rk.maxPrice, 0, 99); rk.maxBets = Math.round(n(b.maxBets, rk.maxBets, 0, 100000));
   cbRiskSave(); res.json({ ok: true, risk: rk });
 }));
 let cbBusy = false;
@@ -1283,6 +1284,7 @@ async function cbTick() {
         try {
           const rk = cbRisk(), lt = cbLiveToday(), stake = Math.min(R.bet, rk.perBetCap);
           if (p < rk.minCombo) { why(bot, "lowChance"); continue; }
+          if (rk.maxBets > 0 && (bot.bets || []).filter((x) => x.mode === "live").length >= rk.maxBets) { why(bot, "betLimit"); continue; }
           if (lt.halt) { why(bot, "stoppedForDay"); continue; }
           if (lt.open + stake > rk.maxOpen) { why(bot, "maxOpen"); continue; }
           if ((bot.spent[day] || 0) + stake > bot.dailyCap) { why(bot, "dailyCap"); continue; }
