@@ -1050,7 +1050,7 @@ app.post("/api/admin/kcombo/bots", users.requireOwner, wrap(async (req, res) => 
   if (b.action === "create") {
     const rule = cbClean(b.rule || {}); if (rule.coins.length < rule.n) throw new Error("Pick at least " + rule.n + " coins.");
     const live = b.mode === "live"; if (live && !b.liveOk) throw new Error("Confirm live betting first.");
-    if (L.length >= 12) throw new Error("Too many combo bots. Delete one first.");
+    if (L.length >= 25) throw new Error("Too many combo bots. Delete one first.");
     L.push({ id: "cb" + Date.now().toString(36), uid: req.uid, name: String(b.name || "Combo bot").slice(0, 40), mode: live ? "live" : "paper", on: true, rule, maxExtra: Math.max(0, Math.min(50, Number(b.maxExtra) || 3)), dailyCap: Math.max(1, Math.min(500, Number(b.dailyCap) || 20)), created: Date.now(), bets: [], fired: {}, spent: {}, skips: 0 });
   } else if (b.action === "update") {
     const i = L.findIndex((x) => x.id === b.id); if (i < 0) throw new Error("No such bot."); const o = L[i], rule = cbClean({ ...o.rule, ...(b.rule || {}) });
@@ -1304,7 +1304,7 @@ async function cbTick() {
 { const t = setInterval(() => { cbTick().catch(() => { cbBusy = false; }); }, 5000); if (t.unref) t.unref(); }
 app.get("/api/admin/kcombo/bets", users.requireOwner, (_req, res) => { let out = []; try { out = fs.readFileSync(path.join(process.env.DATA_DIR || "./data", "combo-bets.jsonl"), "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)).filter((r) => r.ok && r.closeAt > Date.now()); } catch {} res.json({ bets: out.slice(-20) }); });
 app.get("/api/live/estimate", users.requireUser, wrap(async (req, res) => { // combined estimate for the chosen bots: what their past trades would have made per day if every bet were the live per-bet amount
-  const ids = String(req.query.ids || "").split(",").filter((id) => id && followable(req.uid, id)).slice(0, 10), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), days = 30, from = Date.now() - days * 86400000;
+  const ids = String(req.query.ids || "").split(",").filter((id) => id && followable(req.uid, id)).slice(0, 25), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), days = 30, from = Date.now() - days * 86400000;
   const et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   const tr = ids.flatMap((id) => readTrades(id).map((x) => ({ ...x, bot: id }))).filter((x) => x.t >= from && Number.isFinite(x.ret)).sort((a, b) => a.t - b.t);
   if (!tr.length) return res.json({ ok: true, bots: ids.length, trades: 0 });
@@ -1375,7 +1375,7 @@ function botsByTicker(uid) { // uid -> ticker -> Set(bot ids)
   return botLedgerMemo.by.get(uid) || new Map();
 }
 app.get("/api/live/compare", users.requireUser, wrap(async (req, res) => { // why paper and real results differ today: every paper trade of the followed bots is matched to what really happened with that signal
-  const ids = (liveFor(req.uid).state.botIds || []).slice(0, 10), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), td = et(Date.now()), nm = botNames(req.uid);
+  const ids = (liveFor(req.uid).state.botIds || []).slice(0, 25), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), td = et(Date.now()), nm = botNames(req.uid);
   const rd = (f) => { const o = []; try { for (const ln of fs.readFileSync(f, "utf8").split("\n")) { if (!ln) continue; try { const r = JSON.parse(ln); if (r.uid === req.uid && et(r.t) === td) o.push(r); } catch {} } } catch {} return o; };
   const orders = rd(LEDGER()), skips = rd(SKIPS()), num = (x) => Number(x) || 0, out = [], tot = { n: 0, paper: 0, real: 0 };
   for (const id of ids) {
@@ -1419,7 +1419,7 @@ const bybotH = async (req, res) => {
   res.json({ bots: out });
 };
 app.get("/api/live/botstats", users.requireUser, wrap(async (req, res) => { // each followed bot's own record from its saved trades, scaled to the live bet amount
-  const ids = String(req.query.ids || "").split(",").filter((id) => id && followable(req.uid, id)).slice(0, 10), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), list = liveBots(req.uid), out = {};
+  const ids = String(req.query.ids || "").split(",").filter((id) => id && followable(req.uid, id)).slice(0, 25), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), list = liveBots(req.uid), out = {};
   const ords = []; let t0 = Infinity; // real orders: what share of each bot's paper signals really filled on this account
   try { for (const ln of fs.readFileSync(LEDGER(), "utf8").split("\n")) { if (!ln) continue; try { const r = JSON.parse(ln); if (r.uid === req.uid && r.bot) { ords.push(r); if (r.t < t0) t0 = r.t; } } catch {} } } catch {}
   const fl = new Set(ords.filter((o) => Number(o.filled) > 0).map((o) => o.bot + "|" + o.ticker)), mkOf = {}, allMk = new Set(), fillMk = new Set();

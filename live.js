@@ -41,7 +41,7 @@ export const coinOfTicker = (tk) => /^KXETH/.test(tk) ? "ETH" : /^KXSOL/.test(tk
 export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTickers = null, ledger = () => {}, guard = { check: () => null }, entitled = () => true, newsBlocked = () => null, onWin = () => {}, state = loadLive(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now() }) {
   const S = state;
   if (!Array.isArray(S.botIds)) S.botIds = S.botId ? [S.botId] : []; // older saved state followed a single bot
-  const MAX_BOTS = 10;
+  const MAX_BOTS = 25;
   const save = () => persist(S);
   const ev = (msg) => { S.events.unshift({ t: now(), msg }); S.events.length = Math.min(S.events.length, 60); save(); };
   let snapCache = null; // {t, snap}: reads are cached so page refreshes never hammer Kalshi (rate limit 429)
@@ -236,7 +236,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
   }
   function config(c) {
     if (S.armed) throw new Error("Switch the real bot off before changing settings.");
-    if (c.botIds !== undefined || c.botId !== undefined) { // follow up to 10 bots at once; they share the same per-bet, daily-loss and open-money limits
+    if (c.botIds !== undefined || c.botId !== undefined) { // follow up to 25 bots at once; they share the same per-bet, daily-loss and open-money limits
       const list = Array.isArray(c.botIds) ? c.botIds : c.botId ? [c.botId] : [];
       S.botIds = [...new Set(list.map(String).filter(Boolean))].slice(0, MAX_BOTS); S.botId = S.botIds[0] || null;
     }
