@@ -1259,6 +1259,37 @@ app.post("/api/admin/kcombo/risk", users.requireOwner, wrap(async (req, res) => 
   rk.perBetCap = n(b.perBetCap, rk.perBetCap, 1, 500); rk.maxOpen = n(b.maxOpen, rk.maxOpen, 1, 5000); rk.dailyLoss = n(b.dailyLoss, rk.dailyLoss, 0, 5000); rk.profitGoal = n(b.profitGoal, rk.profitGoal, 0, 5000); rk.minCombo = n(b.minCombo, rk.minCombo, 0, 99); rk.maxPrice = n(b.maxPrice, rk.maxPrice, 0, 99);
   cbRiskSave(); res.json({ ok: true, risk: rk });
 }));
+// 30-day combo report: once every live combo bot (the set that existed when this was switched on) has finished 30 full Eastern days, one full data report is sent to the owner's inbox and Telegram. The CSV stays downloadable from the combo page.
+const cbRepFile = (n) => path.join(process.env.DATA_DIR || "./data", n);
+function cbReport(bots) {
+  const mm = (v) => (v < 0 ? "-$" : "$") + Math.abs(v).toFixed(2), f2 = (v) => Math.round(v * 100) / 100, rows = [], csv = ["bot,time_utc,legs,ask_cents,contracts,cost,win,pnl"], daily = {}; let T = { bets: 0, wins: 0, pnl: 0, cost: 0 };
+  for (const b of bots) {
+    const done = (b.bets || []).filter((x) => x.mode === "live" && x.status === "done").sort((p, q) => p.t - q.t), days = {};
+    let cum = 0, peak = 0, dd = 0, win = 0, pnl = 0, cost = 0, px = 0, best = -1e9, worst = 1e9;
+    for (const x of done) { const p = Number(x.pnl) || 0; cum += p; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); pnl += p; cost += Number(x.cost) || 0; px += Number(x.askCents) || 0; if (x.win) win++; best = Math.max(best, p); worst = Math.min(worst, p); const d = etDay(x.closeAt || x.t); days[d] = (days[d] || 0) + p; daily[d] = (daily[d] || 0) + p; csv.push([JSON.stringify(b.name), new Date(x.t).toISOString(), (x.legs || []).map((l) => (l.coin ? l.coin + ":" + l.side : l)).join("+"), x.askCents ?? "", x.contracts ?? "", x.cost ?? "", x.win ? 1 : 0, f2(p)].join(",")); }
+    const dv = Object.values(days), R = b.rule || {};
+    rows.push({ name: b.name, rule: R.n + "L/" + R.kmax + "-" + R.kmin + "m/" + R.minLeg + "%", created: etDay(b.created), bets: done.length, wins: win, winPct: done.length ? Math.round(win / done.length * 1000) / 10 : 0, pnl: f2(pnl), roi: cost ? Math.round(pnl / cost * 1000) / 10 : 0, avgPx: done.length ? Math.round(px / done.length * 10) / 10 : 0, maxDD: f2(dd), best: done.length ? f2(best) : 0, worst: done.length ? f2(worst) : 0, greenDays: dv.filter((v) => v > 0).length, redDays: dv.filter((v) => v < 0).length, skips: b.skips || 0 });
+    T.bets += done.length; T.wins += win; T.pnl += pnl; T.cost += cost;
+  }
+  rows.sort((a, b) => b.pnl - a.pnl);
+  const lines = ["KashCow live combo bots: 30-day report", ...rows.map((r, i) => `${i + 1}. ${r.name} (${r.rule}) ${r.bets} bets, ${r.winPct}% wins, ${r.pnl >= 0 ? "+" : "-"}$${Math.abs(r.pnl).toFixed(2)} (${r.roi}% ROI), avg ${r.avgPx}¢, max drop $${r.maxDD.toFixed(2)}, best ${mm(r.best)}, worst ${mm(r.worst)}, ${r.greenDays} green/${r.redDays} red days`), `All bots: ${T.bets} bets, ${T.bets ? Math.round(T.wins / T.bets * 1000) / 10 : 0}% wins, ${T.pnl >= 0 ? "+" : "-"}$${Math.abs(T.pnl).toFixed(2)}${T.cost ? " (" + Math.round(T.pnl / T.cost * 1000) / 10 + "% ROI)" : ""}`];
+  return { rows, total: { ...T, pnl: f2(T.pnl) }, text: lines.join("\n"), csv: csv.join("\n") };
+}
+function cbReportCheck() {
+  try {
+    const doneF = cbRepFile("combo-30d-report.done"); if (fs.existsSync(doneF)) return;
+    const setF = cbRepFile("combo-30d-set.json"), L = cbLoad(), live = L.filter((b) => b.mode === "live"); let ids;
+    try { ids = JSON.parse(fs.readFileSync(setF, "utf8")); } catch { ids = live.map((b) => b.id); fs.mkdirSync(path.dirname(setF), { recursive: true }); fs.writeFileSync(setF, JSON.stringify(ids)); console.log("COMBO-30D-REPORT watching " + JSON.stringify(live.map((b) => ({ n: b.name, since: etDay(b.created) })))); }
+    const bots = live.filter((b) => ids.includes(b.id)); if (!bots.length) return;
+    const today = etDay(), full = (b) => Math.floor((Date.parse(today + "T12:00:00Z") - Date.parse(etDay(b.created) + "T12:00:00Z")) / 86400000) - 1; // completed Eastern days since the creation day
+    if (!bots.every((b) => full(b) >= 30)) return;
+    const r = cbReport(bots); fs.writeFileSync(cbRepFile("combo-30d-report.csv"), r.csv); fs.writeFileSync(cbRepFile("combo-30d-report.txt"), r.text); fs.writeFileSync(doneF, new Date().toISOString());
+    console.log("COMBO-30D-REPORT " + JSON.stringify({ total: r.total, rows: r.rows }));
+    for (const uid of new Set(bots.map((b) => b.uid))) { try { feed.add(uid, "report", r.text); } catch {} try { tg.send(uid, "report", r.text); } catch {} }
+  } catch (e) { console.log("COMBO-30D-REPORT failed " + e.message); }
+}
+setInterval(cbReportCheck, 30 * 60000).unref?.(); setTimeout(cbReportCheck, 45000).unref?.();
+app.get("/api/admin/kcombo/report.csv", users.requireOwner, (req, res) => { try { const f = cbRepFile("combo-30d-report.csv"); const csv = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : cbReport(cbLoad().filter((b) => b.mode === "live")).csv; res.setHeader("Content-Type", "text/csv"); res.send(csv); } catch (e) { res.status(500).json({ error: "Could not build the report." }); } });
 let cbBusy = false;
 const why = (bot, k) => { bot.skips = (bot.skips || 0) + 1; bot.why = bot.why || {}; bot.why[k] = (bot.why[k] || 0) + 1; };
 async function cbTick() {
