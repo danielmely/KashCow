@@ -56,12 +56,12 @@ export function buildPath(candles, closeSec) {
 // Bitcoin 1-minute closes from Coinbase (public), used to measure how far BTC was from the target.
 // Gold and silver: Kalshi settles them on Pyth's 1-minute candles, so history comes from Pyth's public Benchmarks service (TradingView-style endpoint).
 export async function fetchPythMinutes(fromSec, toSec, symbol) {
-  const map = new Map(), step = 720 * 60;
+  const map = new Map(), step = 720 * 60; let n = 0, bad = 0; const total = Math.ceil((toSec - fromSec) / step);
   for (let a = Math.floor(fromSec / 60) * 60; a < toSec; a += step) {
     const b = Math.min(a + step, Math.ceil(toSec / 60) * 60);
     const u = "https://benchmarks.pyth.network/v1/shims/tradingview/history?symbol=" + encodeURIComponent(symbol) + "&resolution=1&from=" + a + "&to=" + b;
-    try { const j = await feeds.getJson(u); if (j && j.s === "ok" && Array.isArray(j.t)) j.t.forEach((t, i) => { if (j.c[i] > 0) map.set(Number(t), Number(j.c[i])); }); } catch (e) { state.warn = "Metals history: " + String(e.message || e).slice(0, 120); }
-    await sleep(120);
+    try { const j = await feeds.getJson(u, { pyth: true }); if (j && j.s === "ok" && Array.isArray(j.t)) j.t.forEach((t, i) => { if (j.c[i] > 0) map.set(Number(t), Number(j.c[i])); }); } catch (e) { state.warn = "Metals history: " + String(e.message || e).slice(0, 120); bad++; }
+    if (++n % 100 === 0) console.log("PYTH-PROGRESS", symbol, n + "/" + total, "failed " + bad, "prices " + map.size);
   }
   return map;
 }
@@ -108,7 +108,23 @@ const MIN_GAP = Number(process.env.DL_MIN_GAP_MS) || 600;
 async function gate() { for (;;) { const n = Date.now(); if (n < liveHold) { await sleep(Math.min(2000, liveHold - n)); continue; } if (nextAt > n) { await sleep(nextAt - n); continue; } nextAt = Date.now() + Math.max(paceMs, MIN_GAP); return; } }
 // Kalshi downloads can be signed with the server key (the server sets this): a signed request is limited per account, not per shared server address.
 export const auth = { sign: null };
-async function getJson(url) {
+// Gold, silver and other metals come from Pyth, not Kalshi: they get their own gentle pacing and a few quick retries, so a Pyth hiccup never stalls the whole download or slows Kalshi requests.
+let pythNext = 0;
+async function pythJson(url) {
+  let last;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const w = pythNext - Date.now(); if (w > 0) await sleep(w); pythNext = Date.now() + 450;
+    try {
+      const r = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(20000) }); const text = await r.text();
+      if (r.status === 429 || r.status >= 500) { last = new Error("Pyth prices answered HTTP " + r.status); pythNext = Date.now() + 3000 * (attempt + 1); continue; }
+      if (!r.ok) { const e = new Error("Pyth prices HTTP " + r.status); e.status = r.status; throw e; }
+      return JSON.parse(text);
+    } catch (e) { if (e.status) throw e; last = new Error(e.name === "TimeoutError" ? "Pyth timeout" : "Pyth network error"); await sleep(1000 * (attempt + 1)); }
+  }
+  throw last;
+}
+async function getJson(url, opts) {
+  if (opts && opts.pyth) return pythJson(url);
   let last;
   for (let attempt = 0; attempt < 12; attempt++) {
     await gate(); // a rate limit (429) is waited out for a few minutes before giving up
