@@ -1957,14 +1957,15 @@ app.get("/api/me/inbox", users.requireUser, (req, res) => (dm.seedOnce(req.uid, 
 app.post("/api/me/inbox/read", users.requireUser, (req, res) => res.json({ ok: true, marked: dm.markReadDirect(req.uid) }));
 app.post("/api/admin/nick", users.requireOwner, (req, res) => { const b = req.body || {}; if (!users.setNick(String(b.uid || ""), b.nick)) return res.status(404).json({ error: "No such user." }); res.json({ ok: true }); });
 app.get("/api/me/balance", users.requireUser, wrap(async (req, res) => { // live balance + settled P&L for the menu; $0 until a Kalshi key is connected
-  if (!users.hasKalshiKey(req.uid)) return res.json({ connected: false, botId: null, balance: 0, owner: users.isOwner(req.uid), live: false, paper: paperRunning(req.uid) });
+  const since = (users.chatProfile(req.uid) || {}).since || null; // account start, used for the one-time Support tip
+  if (!users.hasKalshiKey(req.uid)) return res.json({ since, connected: false, botId: null, balance: 0, owner: users.isOwner(req.uid), live: false, paper: paperRunning(req.uid) });
   const c = liveFor(req.uid), v = await c.view();
   let p = null; try { p = await c.pnl(); } catch (e) { p = null; }
   try { // the menu's profit adds this person's settled live combo bets to their live stack bets
     const rows = []; for (const b of cbLoad()) if (b.uid === req.uid && b.mode === "live") for (const x of b.bets || []) if (x.status === "done" && Number.isFinite(Number(x.pnl)) && x.closeAt) rows.push({ last_updated_ts: new Date(x.closeAt).toISOString(), realized_pnl_dollars: x.pnl, fees_paid_dollars: 0 });
     if (rows.length) { const cp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(cp)) p[k] = Math.round(((Number(p[k]) || 0) + cp[k]) * 100) / 100; }
   } catch (e) { /* keep the stack-bot figure */ }
-  res.json({ connected: true, owner: users.isOwner(req.uid), live: !!v.armed, inTrade: !!v.armed && Number(v.openCost) > 0, paper: paperRunning(req.uid), botId: v.botId || null, botIds: v.botIds || [], armed: !!v.armed, balance: v.balance, stale: !!v.stale, error: v.error || null, pnl: p, fills: (v.orders || []).filter((o) => o.filled > 0).slice(0, 10).map((o) => ({ t: o.t, ticker: o.ticker, side: o.side, filled: o.filled, bot: o.bot })) });
+  res.json({ since, connected: true, owner: users.isOwner(req.uid), live: !!v.armed, inTrade: !!v.armed && Number(v.openCost) > 0, paper: paperRunning(req.uid), botId: v.botId || null, botIds: v.botIds || [], armed: !!v.armed, balance: v.balance, stale: !!v.stale, error: v.error || null, pnl: p, fills: (v.orders || []).filter((o) => o.filled > 0).slice(0, 10).map((o) => ({ t: o.t, ticker: o.ticker, side: o.side, filled: o.filled, bot: o.bot })) });
 }));
 app.post("/api/live/config", users.requireUser, wrap((req, res) => { const b = req.body || {}; for (const id of [...(Array.isArray(b.botIds) ? b.botIds : []), ...(b.botId ? [b.botId] : [])]) if (id && !followable(req.uid, id)) throw new Error("Pick only bots from the list."); liveFor(req.uid).config(b); res.json({ ok: true }); }));
 app.post("/api/live/arm", users.requireUser, wrap(async (req, res) => {
