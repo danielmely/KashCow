@@ -106,12 +106,15 @@ export const yieldToLive = (ms) => { liveHold = Math.max(liveHold, Date.now() + 
 export const _liveHold = () => liveHold;
 const MIN_GAP = Number(process.env.DL_MIN_GAP_MS) || 300;
 async function gate() { for (;;) { const n = Date.now(); if (n < liveHold) { await sleep(Math.min(2000, liveHold - n)); continue; } if (nextAt > n) { await sleep(nextAt - n); continue; } nextAt = Date.now() + Math.max(paceMs, MIN_GAP); return; } }
+// Kalshi downloads can be signed with the server key (the server sets this): a signed request is limited per account, not per shared server address.
+export const auth = { sign: null };
 async function getJson(url) {
   let last;
   for (let attempt = 0; attempt < 12; attempt++) {
     await gate(); // a rate limit (429) is waited out for a few minutes before giving up
     try {
-      const r = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(45000) });
+      const hd = auth.sign && url.startsWith(BASE) ? { ...HEADERS, ...auth.sign(url) } : HEADERS;
+      const r = await fetch(url, { headers: hd, signal: AbortSignal.timeout(45000) });
       const text = await r.text();
       if (r.status === 429 || r.status >= 500) { last = new Error(r.status === 429 ? "Kalshi is rate limiting right now (HTTP 429)" : "HTTP " + r.status); if (r.status === 429) slower(); const ra = Number(r.headers.get("retry-after")); await sleep(Math.min(r.status === 429 ? 30000 : 15000, ra > 0 ? ra * 1000 : 1500 * 2 ** attempt)); continue; }
       faster();

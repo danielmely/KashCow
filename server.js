@@ -353,6 +353,7 @@ export function signKalshi(pem, text) {
   return sig.toString("base64");
 }
 // ---- Kalshi account (READ ONLY): balance and open positions, signed with the same key as the price feed. No order code exists in this app. ----
+if (process.env.KALSHI_KEY_ID && process.env.KALSHI_PRIVATE_KEY) hist.auth.sign = (u) => { try { const ts = String(Date.now()), pth = new URL(u).pathname; return { "KALSHI-ACCESS-KEY": String(process.env.KALSHI_KEY_ID).trim().replace(/^["']|["']$/g, "").trim(), "KALSHI-ACCESS-SIGNATURE": signKalshi(process.env.KALSHI_PRIVATE_KEY, ts + "GET" + pth), "KALSHI-ACCESS-TIMESTAMP": ts }; } catch { return {}; } }; // history downloads use the signed per-account limit
 export async function kalshiGet(pathAndQuery, { id = process.env.KALSHI_KEY_ID, pem = process.env.KALSHI_PRIVATE_KEY, fetchFn = fetch, base = BASE } = {}) {
   id = String(id || "").trim().replace(/^["']|["']$/g, "").trim(); // Railway pastes often add quotes or a trailing line break
   if (!id || !pem) throw new Error("no Kalshi key set");
