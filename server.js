@@ -1569,7 +1569,7 @@ const saSave = () => { try { fs.mkdirSync(path.dirname(SA_FILE()), { recursive: 
 const saNow = () => Object.keys(hist.COINS).map((c) => { const r = stk.streakNow((t) => stk.resultOf(c, t), stk.nextClose()); return { coin: c, label: hist.COINS[c].label, len: r.len, dir: r.dir }; });
 async function streakTick() {
   await stk.refreshLive();
-  if (!SA.on) return;
+  return; // streak alerts are retired: the newest results still refresh for streak bets, but no notification is sent
   const nc = stk.nextClose(), get = (c) => (t) => stk.resultOf(c, t);
   for (const c of SA.coins) {
     if (!hist.coinOk(c)) continue; const r = stk.streakNow(get(c), nc); if (r.len < SA.n) continue;
