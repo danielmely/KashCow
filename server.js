@@ -360,6 +360,7 @@ export async function kalshiGet(pathAndQuery, { id = process.env.KALSHI_KEY_ID, 
   const url = new URL(base + pathAndQuery), ts = String(Date.now());
   const r = await fetchFn(url.toString(), { headers: { ...HEADERS, "KALSHI-ACCESS-KEY": id, "KALSHI-ACCESS-SIGNATURE": signKalshi(pem, ts + "GET" + url.pathname), "KALSHI-ACCESS-TIMESTAMP": ts }, signal: AbortSignal.timeout(10000) });
   const text = await r.text();
+  if (r.status === 429) hist.yieldToLive(120000); // live trading comes first: downloads pause when Kalshi pushes back on the account
   if (!r.ok) throw new Error("Kalshi said HTTP " + r.status + (r.status === 401 || r.status === 403 ? " (the key may not be allowed to read the account)" : "") + " " + text.slice(0, 100));
   return JSON.parse(text);
 }
@@ -910,6 +911,7 @@ async function kalshiSend(method, pathAndQuery, body, { id = process.env.KALSHI_
   const url = new URL(TRADE_BASE + pathAndQuery), ts = String(Date.now());
   const r = await fetchFn(url.toString(), { method, headers: { ...HEADERS, "Content-Type": "application/json", "KALSHI-ACCESS-KEY": id, "KALSHI-ACCESS-SIGNATURE": signKalshi(pem, ts + method + url.pathname), "KALSHI-ACCESS-TIMESTAMP": ts }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10000) });
   const text = await r.text();
+  if (r.status === 429) hist.yieldToLive(120000); // live trading comes first: downloads pause when Kalshi pushes back on the account
   if (!r.ok) throw new Error("Kalshi said HTTP " + r.status + " " + text.slice(0, 160));
   return text ? JSON.parse(text) : {};
 }

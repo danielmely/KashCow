@@ -104,7 +104,7 @@ export const _pace = () => paceMs;
 let liveHold = 0, nextAt = 0;
 export const yieldToLive = (ms) => { liveHold = Math.max(liveHold, Date.now() + ms); };
 export const _liveHold = () => liveHold;
-const MIN_GAP = Number(process.env.DL_MIN_GAP_MS) || 300;
+const MIN_GAP = Number(process.env.DL_MIN_GAP_MS) || 600;
 async function gate() { for (;;) { const n = Date.now(); if (n < liveHold) { await sleep(Math.min(2000, liveHold - n)); continue; } if (nextAt > n) { await sleep(nextAt - n); continue; } nextAt = Date.now() + Math.max(paceMs, MIN_GAP); return; } }
 // Kalshi downloads can be signed with the server key (the server sets this): a signed request is limited per account, not per shared server address.
 export const auth = { sign: null };
