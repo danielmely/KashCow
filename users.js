@@ -89,6 +89,13 @@ export const requireOwner = (req, res, next) => requireUser(req, res, () => (isO
 export const userList = () => Object.values(load().users).map((u) => ({ uid: u.id, email: u.email, nick: u.nick || "", created: u.created || null, lastSeen: lastSeen(u.id), hasKey: !!u.kalshi, tester: !!u.testerView, banned: !!u.banned }));
 const NAME_WAIT = 90 * 86400000; // everyone but the admin: one name change every 90 days
 export const chatProfile = (uid) => { const u = load().users[uid]; return u ? { name: u.chatName || "", since: u.created || null, canChangeAt: isOwner(uid) || !u.chatNameAt ? 0 : u.chatNameAt + NAME_WAIT } : null; };
+const PREF_KEY = /^(kc_dash_(order|pins|hide)(_comm)?|kc_cb_order)$/;
+export const getPrefs = (uid) => { const x = load().users[uid]; return x && x.prefs ? x.prefs : {}; };
+export function setPrefs(uid, p) {
+  const x = load().users[uid]; if (!x || !p || typeof p !== "object") return null; const out = {};
+  for (const [k, v] of Object.entries(p)) { if (!PREF_KEY.test(k) || typeof v !== "string" || v.length > 20000) continue; try { const a = JSON.parse(v); if (!Array.isArray(a) || a.some((e) => typeof e !== "string" || e.length > 80)) continue; } catch { continue; } out[k] = v; }
+  x.prefs = out; save(); return out;
+}
 export function setChatName(uid, name) {
   const u = load().users[uid]; if (!u) return { error: "Sign in needed." };
   const n = String(name || "").trim();

@@ -269,3 +269,13 @@ test("paper bot price limit skips bets that cost more than the limit", async () 
   assert.equal(run({ ...cfg, maxPx: 95 }), 0, "95¢ limit: skipped");
   assert.equal(bm.PRESETS.eth15.cfg.maxPx, 95);
 });
+
+test("dash layout and combo order are saved per account and survive a reload", async () => {
+  const users = await import("../users.js"), a = users.signup("prefs-a@example.com", "password-123"), b = users.signup("prefs-b@example.com", "password-123");
+  const L = users.userList(), ua = (L.find((x) => x.email === a.email) || {}).uid, ub = (L.find((x) => x.email === b.email) || {}).uid;
+  assert.ok(ua && ub, "test users created");
+  users.setPrefs(ua, { kc_dash_order: JSON.stringify(["live", "apk"]), kc_cb_order: JSON.stringify(["x", "y"]), evil: "[]", kc_dash_pins: "not json" });
+  assert.deepEqual(Object.keys(users.getPrefs(ua)).sort(), ["kc_cb_order", "kc_dash_order"], "only the known keys with valid lists are kept");
+  assert.deepEqual(users.getPrefs(ub), {}, "other accounts are unaffected");
+  assert.equal(users.getPrefs(ua).kc_dash_order, JSON.stringify(["live", "apk"]));
+});

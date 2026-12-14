@@ -2445,5 +2445,13 @@ function dlDraw(){const el=$('adDl'),s=DL.s;if(!el||!s)return;const run=s.runnin
  // the native-card test above ignores hidden-by-us cards, so a card the user removed can be added back
  {const dr=document.getElementById('drawer');if(dr)dr.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('.dpin');if(!b)return;e.preventDefault();e.stopPropagation();const sp=b.parentElement.querySelector('span:not(.mie):not(.dpin)');if(sp)toggle(sp.textContent.trim())},true)}
  window.dashPinsRefresh=refresh;setTimeout(()=>refresh(true),600);setInterval(()=>refresh(false),2000)})();
+
+// Per-account sync of the dash layout and the combo bot order: the server keeps a copy, so they survive deploys, new devices and cleared app data.
+(function(){const RE=/^(kc_dash_(order|pins|hide)(_comm)?|kc_cb_order)$/,set0=Storage.prototype.setItem;let t=0,ready=false,tries=0;
+const keys=()=>{const o={};try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(RE.test(k))o[k]=localStorage.getItem(k)}}catch(e){}return o};
+const push=()=>{if(!ready)return;fetch('/api/me/prefs',{method:'POST',headers:{...authHdr(),'Content-Type':'application/json'},body:JSON.stringify({prefs:keys()})}).catch(()=>{})};
+Storage.prototype.setItem=function(k,v){set0.call(this,k,v);if(this===window.localStorage&&RE.test(k)){clearTimeout(t);t=setTimeout(push,1200)}};
+async function load(){try{const r=await fetch('/api/me/prefs',{headers:authHdr()});if(r.status===401||!r.ok)return false;const p=(await r.json()).prefs||{},ks=Object.keys(p);if(ks.length){for(const k of ks)set0.call(localStorage,k,p[k]);try{dashApply()}catch(e){}try{dashPinsRefresh(true)}catch(e){}try{if(typeof kcbotDraw==='function')kcbotDraw()}catch(e){}ready=true}else{ready=true;if(Object.keys(keys()).length)push()}return true}catch(e){return false}}
+const go=async()=>{if(ready||tries++>40)return;if(!(await load()))setTimeout(go,4000)};setTimeout(go,2500)})();
 </script>
 </body></html>

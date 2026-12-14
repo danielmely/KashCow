@@ -1434,6 +1434,8 @@ app.get("/api/live/botstats", users.requireUser, wrap(async (req, res) => { // e
   res.json({ ok: true, amt, bots: out, order: ids });
 }));
 app.get("/api/live/bybot", users.requireUser, wrap(bybotH));
+app.get("/api/me/prefs", users.requireUser, (req, res) => res.json({ prefs: users.getPrefs(req.uid) }));
+app.post("/api/me/prefs", users.requireUser, (req, res) => { const p = users.setPrefs(req.uid, (req.body || {}).prefs); if (!p) return res.status(400).json({ error: "Could not save." }); res.json({ ok: true }); });
 app.get("/api/live", users.requireUser, wrap(async (req, res) => res.json({ ...(await liveFor(req.uid).view()), bots: liveBots(req.uid), keysEnabled: users.keysEnabled(), sub: { ...users.subInfo(req.uid), appToken: users.appToken(req.uid), price: "$4.99", period: "month", stripe: stripe.enabled() } })));
 const newsView = (uid) => { const c = users.getNewsBlock(uid); return { ...c, owner: users.isOwner(uid), paid: users.isSubscribed(uid), today: cal.todayET(), reason: cal.newsReason({ on: true, scope: c.scope }), blockedNow: !!(c.on && cal.newsReason(c)) }; };
 app.get("/api/me/newsblock", users.requireUser, (req, res) => res.json(newsView(req.uid)));
