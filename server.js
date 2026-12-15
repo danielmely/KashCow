@@ -1932,23 +1932,28 @@ function inboxReset() {
   } catch (e) { console.error("inbox reset:", e.message || e); }
 }
 // Telegram: a short result message for the day that just ended (US Eastern), sent a minute after midnight to linked users who have it on.
-async function tgDaily(only) {
-  const D = 86400000, start = Math.floor((Date.now() - 5 * 3600000) / D) * D + 5 * 3600000;
+const tgPeriod = async (title, from, to, only) => { // one result message per linked user for a span of US Eastern days: live stack bots, live combos, paper bots
   for (const uid of tg.linkedUids()) {
     if (only && uid !== only) continue;
     try {
       if (tg.status(uid).prefs.daily === false) continue;
-      const line = async (show, tag) => { const t = (await reportFor({ uidOverride: uid, query: { from: start - D, to: start - 1, tz: 300, show }, headers: {} })).totals; return t.trades ? `${tag}: ${t.pnl < 0 ? "-" : "+"}$${Math.abs(t.pnl).toFixed(2)} · ${t.trades} trades (${t.wins}W ${t.losses}L)` : ""; }; // live and paper are reported apart so the live line matches the Kalshi account
+      const line = async (show, tag) => { const t = (await reportFor({ uidOverride: uid, query: { from, to, tz: 300, show }, headers: {} })).totals; return t.trades ? `${tag}: ${t.pnl < 0 ? "-" : "+"}$${Math.abs(t.pnl).toFixed(2)} · ${t.trades} trades (${t.wins}W ${t.losses}L)` : ""; }; // live and paper are reported apart so the live line matches the Kalshi account
       const L = users.hasKalshiKey(uid) ? await line("live", "💵 Live") : "", P = await line("paper", "🧪 Paper");
-      const cb = []; for (const b of cbLoad()) if (b.uid === uid && b.mode === "live") for (const x of b.bets || []) if (x.status === "done" && x.closeAt >= start - D && x.closeAt < start && Number.isFinite(Number(x.pnl))) cb.push(Number(x.pnl)); // live combo bets that settled yesterday
-      const C = cb.length ? `🎰 Combos: ${cb.reduce((a, v) => a + v, 0) < 0 ? "-" : "+"}$${Math.abs(cb.reduce((a, v) => a + v, 0)).toFixed(2)} · ${cb.length} bets (${cb.filter((v) => v > 0).length}W ${cb.filter((v) => v <= 0).length}L)` : "";
+      const cb = []; for (const b of cbLoad()) if (b.uid === uid && b.mode === "live") for (const x of b.bets || []) if (x.status === "done" && x.closeAt >= from && x.closeAt <= to && Number.isFinite(Number(x.pnl))) cb.push(Number(x.pnl)); // live combo bets that settled in the span
+      const sum = cb.reduce((a, v) => a + v, 0), C = cb.length ? `🎰 Combos: ${sum < 0 ? "-" : "+"}$${Math.abs(sum).toFixed(2)} · ${cb.length} bets (${cb.filter((v) => v > 0).length}W ${cb.filter((v) => v <= 0).length}L)` : "";
       if (!L && !P && !C) continue;
-      await tg.send(uid, "daily", "📊 Yesterday\n" + [L, C, P].filter(Boolean).join("\n"));
+      await tg.send(uid, "daily", title + "\n" + [L, C, P].filter(Boolean).join("\n"));
     } catch {}
   }
-}
+};
+const etStart = () => { const D = 86400000; return Math.floor((Date.now() - 5 * 3600000) / D) * D + 5 * 3600000; }; // today's Eastern midnight
+const etLabel = (t) => new Date(t - 5 * 3600000).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const tgDaily = (only) => { const D = 86400000, st = etStart(); return tgPeriod("📊 Yesterday", st - D, st - 1, only); };
+const tgWeekly = (only) => { const D = 86400000, st = etStart(); return tgPeriod(`📅 Last week (${etLabel(st - 7 * D)} – ${etLabel(st - D)})`, st - 7 * D, st - 1, only); }; // runs on Mondays: the 7 Eastern days before
+const tgMonthly = (only) => { const D = 86400000, st = etStart(), d = new Date(st - D - 5 * 3600000), ms = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) + 5 * 3600000; return tgPeriod("🗓️ " + new Date(ms).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" }), ms, st - 1, only); }; // runs on the 1st: the whole month that just ended
 { const flag = path.join(process.env.DATA_DIR || "./data", "daily-resend-v2.done"); const t = setTimeout(async () => { try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); for (const u of users.userList()) if (users.isOwner(u.uid)) await tgDaily(u.uid); console.log("DAILY-RESEND sent"); } catch (e) { console.log("DAILY-RESEND failed " + e.message); } }, 60000); if (t.unref) t.unref(); } // one-time: send yesterday's summary again with the new combo line, to the owner only
-const tgDailyTimer = () => { const D = 86400000, n = Date.now(), nxt = Math.ceil((n - 5 * 3600000) / D) * D + 5 * 3600000 + 90000; const tm = setTimeout(() => { tgDaily().catch(() => {}); tgDailyTimer(); }, nxt - n); if (tm.unref) tm.unref(); };
+{ const flag = path.join(process.env.DATA_DIR || "./data", "weekly-monthly-demo-v1.done"); const t = setTimeout(async () => { try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); for (const u of users.userList()) if (users.isOwner(u.uid)) { await tgWeekly(u.uid); await tgMonthly(u.uid); } console.log("WEEKLY-MONTHLY-DEMO sent"); } catch (e) { console.log("WEEKLY-MONTHLY-DEMO failed " + e.message); } }, 70000); if (t.unref) t.unref(); } // one-time: send the owner an example of the new weekly and monthly messages
+const tgDailyTimer = () => { const D = 86400000, n = Date.now(), nxt = Math.ceil((n - 5 * 3600000) / D) * D + 5 * 3600000 + 90000; const tm = setTimeout(async () => { try { await tgDaily(); const et = new Date(Date.now() - 5 * 3600000); if (et.getUTCDay() === 1) await tgWeekly(); if (et.getUTCDate() === 1) await tgMonthly(); } catch {} tgDailyTimer(); }, nxt - n); if (tm.unref) tm.unref(); };
 app.get("/api/me/mail", users.requireUser, (req, res) => { dm.seedOnce(req.uid, lastUpdateText()); const a = dm.unreadDirect(req.uid), b = feed.unread(req.uid) + dm.unreadQuiet(req.uid); res.json({ inbox: a, app: b, unread: a }); });
 let liveCtCache = { t: 0, n: 0 };
 app.get("/api/stats/live", users.requireUser, (_req, res) => { // how many accounts have Kalshi connected for live trading (the real count)
