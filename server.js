@@ -233,7 +233,7 @@ app.get("/api/admin/kcombo/rule", users.requireOwner, (req, res) => {
   res.json({ params: { coins, n, kmin, kmax, minLeg, minCombo, markup, bet, mode: all ? "all" : "top", maxCombos }, wins: comboRuleRun({ n, kmin, kmax, minLeg, minCombo, markup, bet, all, maxCombos }, comboRuleBy(coins)) });
 });
 // Find best combination: tries many leg counts, time windows and minimum-price levels on the saved history and returns the steadiest few (the lower of the 90-day and 365-day return, so one hot stretch cannot win).
-app.get("/api/admin/kcombo/best", users.requireOwner, wrap(async (req, res) => {
+app.get("/api/admin/kcombo/best", users.requireOwner, (req, res) => { (async () => {
   const q = req.query, num = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
   const coins = String(q.coins || "BTC,ETH,SOL,XRP,DOGE,NEAR").split(",").filter((c) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(c)), markup = num(q.markup, 3, 0, 100), bet = num(q.bet, 10, 1, 100000);
   if (coins.length < 3) return res.status(400).json({ error: "Pick at least 3 coins." });
@@ -247,7 +247,7 @@ app.get("/api/admin/kcombo/best", users.requireOwner, wrap(async (req, res) => {
     } }
   out.sort((a, b) => b.score - a.score);
   res.json({ tried, markup, bet, best: out.slice(0, 5) });
-}));
+  })().catch((e) => res.status(500).json({ error: String(e.message || e).slice(0, 200) })); });
 app.get("/api/admin/kcombo/test", users.requireOwner, (req, res) => {
   const legs = String(req.query.legs || "").split(",").map((x) => x.split(":")).filter((x) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(x[0]) && ["yes", "no"].includes(x[1])).slice(0, 6);
   if (legs.length < 2 || new Set(legs.map((l) => l[0])).size !== legs.length) return res.status(400).json({ error: "Pick 2 or more different markets." });
