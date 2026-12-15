@@ -1932,18 +1932,22 @@ function inboxReset() {
   } catch (e) { console.error("inbox reset:", e.message || e); }
 }
 // Telegram: a short result message for the day that just ended (US Eastern), sent a minute after midnight to linked users who have it on.
-async function tgDaily() {
+async function tgDaily(only) {
   const D = 86400000, start = Math.floor((Date.now() - 5 * 3600000) / D) * D + 5 * 3600000;
   for (const uid of tg.linkedUids()) {
+    if (only && uid !== only) continue;
     try {
       if (tg.status(uid).prefs.daily === false) continue;
       const line = async (show, tag) => { const t = (await reportFor({ uidOverride: uid, query: { from: start - D, to: start - 1, tz: 300, show }, headers: {} })).totals; return t.trades ? `${tag}: ${t.pnl < 0 ? "-" : "+"}$${Math.abs(t.pnl).toFixed(2)} · ${t.trades} trades (${t.wins}W ${t.losses}L)` : ""; }; // live and paper are reported apart so the live line matches the Kalshi account
       const L = users.hasKalshiKey(uid) ? await line("live", "💵 Live") : "", P = await line("paper", "🧪 Paper");
-      if (!L && !P) continue;
-      await tg.send(uid, "daily", "📊 Yesterday\n" + [L, P].filter(Boolean).join("\n"));
+      const cb = []; for (const b of cbLoad()) if (b.uid === uid && b.mode === "live") for (const x of b.bets || []) if (x.status === "done" && x.closeAt >= start - D && x.closeAt < start && Number.isFinite(Number(x.pnl))) cb.push(Number(x.pnl)); // live combo bets that settled yesterday
+      const C = cb.length ? `🎰 Combos: ${cb.reduce((a, v) => a + v, 0) < 0 ? "-" : "+"}$${Math.abs(cb.reduce((a, v) => a + v, 0)).toFixed(2)} · ${cb.length} bets (${cb.filter((v) => v > 0).length}W ${cb.filter((v) => v <= 0).length}L)` : "";
+      if (!L && !P && !C) continue;
+      await tg.send(uid, "daily", "📊 Yesterday\n" + [L, C, P].filter(Boolean).join("\n"));
     } catch {}
   }
 }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "daily-resend-v2.done"); const t = setTimeout(async () => { try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); for (const u of users.userList()) if (users.isOwner(u.uid)) await tgDaily(u.uid); console.log("DAILY-RESEND sent"); } catch (e) { console.log("DAILY-RESEND failed " + e.message); } }, 60000); if (t.unref) t.unref(); } // one-time: send yesterday's summary again with the new combo line, to the owner only
 const tgDailyTimer = () => { const D = 86400000, n = Date.now(), nxt = Math.ceil((n - 5 * 3600000) / D) * D + 5 * 3600000 + 90000; const tm = setTimeout(() => { tgDaily().catch(() => {}); tgDailyTimer(); }, nxt - n); if (tm.unref) tm.unref(); };
 app.get("/api/me/mail", users.requireUser, (req, res) => { dm.seedOnce(req.uid, lastUpdateText()); const a = dm.unreadDirect(req.uid), b = feed.unread(req.uid) + dm.unreadQuiet(req.uid); res.json({ inbox: a, app: b, unread: a }); });
 let liveCtCache = { t: 0, n: 0 };
