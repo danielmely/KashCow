@@ -203,13 +203,9 @@ async function parlayStudy16() {
 }
 { const flag = path.join(process.env.DATA_DIR || "./data", "parlay-v16.done"); const t = setTimeout(() => { if (fs.existsSync(flag)) return; try { fs.writeFileSync(flag, "1"); } catch {} parlayStudy16().catch((e) => console.log("PARLAY failed " + e.message)); }, 130000); if (t.unref) t.unref(); }
 // Combo bot back test: in the last few minutes, bet combos of the surest outcomes across coins (every leg at or above a minimum), hold to the end.
-app.get("/api/admin/kcombo/rule", users.requireOwner, (req, res) => {
-  const q = req.query, num = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
-  const coins = String(q.coins || "BTC,ETH,SOL,XRP,DOGE,NEAR").split(",").filter((c) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(c)), n = Math.round(num(q.n, 3, 2, 6));
-  if (coins.length < n) return res.status(400).json({ error: "Pick at least " + n + " coins." });
-  let kmin = Math.round(num(q.kmin, 2, 1, 14)), kmax = Math.round(num(q.kmax, 4, 1, 14)); if (kmin > kmax) [kmin, kmax] = [kmax, kmin];
-  const minLeg = num(q.minLeg, 85, 50, 99), minCombo = num(q.minCombo, 0, 0, 99), markup = num(q.markup, 0, 0, 100), bet = num(q.bet, 10, 1, 100000), all = q.mode === "all", maxCombos = Math.round(num(q.maxCombos, 5, 1, 20));
-  const by = new Map(); for (const c of coins) for (const s of samplesWith(c) || []) { let o = by.get(s.close); if (!o) by.set(s.close, (o = [])); o.push({ c, s }); }
+const comboRuleBy = (coins) => { const by = new Map(); for (const c of coins) for (const s of samplesWith(c) || []) { let o = by.get(s.close); if (!o) by.set(s.close, (o = [])); o.push({ c, s }); } return by; };
+function comboRuleRun(P, by) { // one combo rule over the saved history: results for the last 30, 90, 180 and 365 days
+  const { n, kmin, kmax, minLeg, minCombo, markup, bet, all, maxCombos } = P;
   const closes = [...by.keys()].sort((a, b) => a - b), nowS = Date.now() / 1000, bets = [];
   const subsets = (arr, r) => { const out = []; const rec = (i, cur) => { if (cur.length === r) { out.push(cur.slice()); return; } for (let j = i; j < arr.length; j++) { cur.push(arr[j]); rec(j + 1, cur); cur.pop(); } }; rec(0, []); return out; };
   for (const cl of closes) {
@@ -226,9 +222,32 @@ app.get("/api/admin/kcombo/rule", users.requireOwner, (req, res) => {
   }
   const one = (days) => { const lo = nowS - days * 86400, b = bets.filter((x) => x.close >= lo); let usd = 0, w = 0, cs = 0, peak = 0, dd = 0; const day = {}; for (const x of b) { usd += x.usd; if (x.win) w++; cs += x.cost; if (usd > peak) peak = usd; dd = Math.max(dd, peak - usd); const d = Math.floor(x.close / 86400); day[d] = (day[d] || 0) + x.usd; } const dv = Object.values(day);
     return { days, bets: b.length, windows: new Set(b.map((x) => x.close)).size, win: b.length ? Math.round(w / b.length * 1000) / 10 : null, usd: Math.round(usd * 100) / 100, roi: b.length ? Math.round(usd / (b.length * bet) * 1000) / 10 : null, avgPrice: b.length ? Math.round(cs / b.length * 10) / 10 : null, maxDrop: Math.round(dd * 100) / 100, worstDay: dv.length ? Math.round(Math.min(...dv) * 100) / 100 : null, bestDay: dv.length ? Math.round(Math.max(...dv) * 100) / 100 : null }; };
-  res.json({ params: { coins, n, kmin, kmax, minLeg, minCombo, markup, bet, mode: all ? "all" : "top", maxCombos }, wins: [30, 90, 180, 365].map(one) });
+  return [30, 90, 180, 365].map(one);
+}
+app.get("/api/admin/kcombo/rule", users.requireOwner, (req, res) => {
+  const q = req.query, num = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
+  const coins = String(q.coins || "BTC,ETH,SOL,XRP,DOGE,NEAR").split(",").filter((c) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(c)), n = Math.round(num(q.n, 3, 2, 6));
+  if (coins.length < n) return res.status(400).json({ error: "Pick at least " + n + " coins." });
+  let kmin = Math.round(num(q.kmin, 2, 1, 14)), kmax = Math.round(num(q.kmax, 4, 1, 14)); if (kmin > kmax) [kmin, kmax] = [kmax, kmin];
+  const minLeg = num(q.minLeg, 85, 50, 99), minCombo = num(q.minCombo, 0, 0, 99), markup = num(q.markup, 0, 0, 100), bet = num(q.bet, 10, 1, 100000), all = q.mode === "all", maxCombos = Math.round(num(q.maxCombos, 5, 1, 20));
+  res.json({ params: { coins, n, kmin, kmax, minLeg, minCombo, markup, bet, mode: all ? "all" : "top", maxCombos }, wins: comboRuleRun({ n, kmin, kmax, minLeg, minCombo, markup, bet, all, maxCombos }, comboRuleBy(coins)) });
 });
-{ const flag = path.join(process.env.DATA_DIR || "./data", "rule-check-v1.done"); const t = setTimeout(() => { if (fs.existsSync(flag)) return; try { fs.writeFileSync(flag, "1"); } catch {} try { const h = app._router.stack.find((l) => l.route && l.route.path === "/api/admin/kcombo/rule"); const fn = h.route.stack[h.route.stack.length - 1].handle; fn({ query: { n: "5", kmin: "4", kmax: "4", minLeg: "80", markup: "0", bet: "10" } }, { status() { return this; }, json(j) { console.log("RULE-CHECK " + JSON.stringify(j.wins ? j.wins[3] : j)); } }); } catch (e) { console.log("RULE-CHECK failed " + e.message); } }, 140000); if (t.unref) t.unref(); }
+// Find best combination: tries many leg counts, time windows and minimum-price levels on the saved history and returns the steadiest few (the lower of the 90-day and 365-day return, so one hot stretch cannot win).
+app.get("/api/admin/kcombo/best", users.requireOwner, wrap(async (req, res) => {
+  const q = req.query, num = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
+  const coins = String(q.coins || "BTC,ETH,SOL,XRP,DOGE,NEAR").split(",").filter((c) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(c)), markup = num(q.markup, 3, 0, 100), bet = num(q.bet, 10, 1, 100000);
+  if (coins.length < 3) return res.status(400).json({ error: "Pick at least 3 coins." });
+  const by = comboRuleBy(coins), out = []; let tried = 0;
+  for (const n of [3, 4, 5, 6]) { if (n > coins.length) continue;
+    for (const [kmin, kmax] of [[3, 3], [2, 4], [1, 6], [5, 10], [10, 14]]) for (const minLeg of [67, 75, 80, 85, 90]) {
+      await new Promise((r) => setImmediate(r)); tried++;
+      const w = comboRuleRun({ n, kmin, kmax, minLeg, minCombo: 0, markup, bet, all: false, maxCombos: 5 }, by), d = Object.fromEntries(w.map((x) => [x.days, x]));
+      if (!(d[365].bets >= 100 && d[90].bets >= 15 && d[365].roi != null && d[90].roi != null)) continue;
+      out.push({ rule: { coins, n, kmin, kmax, minLeg, mode: "top" }, score: Math.min(d[90].roi, d[365].roi), wins: w });
+    } }
+  out.sort((a, b) => b.score - a.score);
+  res.json({ tried, markup, bet, best: out.slice(0, 5) });
+}));
 app.get("/api/admin/kcombo/test", users.requireOwner, (req, res) => {
   const legs = String(req.query.legs || "").split(",").map((x) => x.split(":")).filter((x) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(x[0]) && ["yes", "no"].includes(x[1])).slice(0, 6);
   if (legs.length < 2 || new Set(legs.map((l) => l[0])).size !== legs.length) return res.status(400).json({ error: "Pick 2 or more different markets." });
