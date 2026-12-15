@@ -54,20 +54,62 @@ export function buildPath(candles, closeSec) {
 }
 
 // Bitcoin 1-minute closes from Coinbase (public), used to measure how far BTC was from the target.
-// Gold and silver: Kalshi settles them on Pyth's 1-minute candles, so history comes from Pyth's public Benchmarks service (TradingView-style endpoint).
-export async function fetchPythMinutes(fromSec, toSec, symbol) {
-  const map = new Map(), step = 720 * 60; let n = 0, bad = 0; const total = Math.ceil((toSec - fromSec) / step);
+// Gold and silver: Kalshi settles them on Pyth's 1-minute candles. Since 2026-08-26 Pyth only serves prices to paying API-key holders, so:
+//  - with PYTH_API_KEY set, history comes from Pyth Pro (the exact settlement source);
+//  - without a key, gold uses a free stand-in (PAXG-USD, the Paxos gold token, 1-minute candles from Coinbase), scaled to Pyth's price using Kalshi's own settled markets
+//    (each market's target is the Pyth price at the start of its window, so it is the exact Pyth price at the previous market's close). It never needs a key, so it cannot stall.
+export const PROXY = { "Metal.XAU/USD": "PAXG-USD" }; // symbol -> free stand-in product on Coinbase
+export const proxyInfo = { ratio: 1, n: 0, at: 0, src: "" }; // Pyth price / stand-in price, learned from settled markets
+const PRFILE = path.join(process.env.DATA_DIR || "./data", "proxy-ratio.json");
+try { const j = JSON.parse(fs.readFileSync(PRFILE, "utf8")); if (j && j.ratio > 0.97 && j.ratio < 1.03) Object.assign(proxyInfo, j); } catch {}
+const pythKey = () => process.env.PYTH_API_KEY || "";
+async function fetchProMinutes(fromSec, toSec, symbol, key, stop) {
+  const map = new Map(), step = 720 * 60; let bad = 0, ok = 0;
   for (let a = Math.floor(fromSec / 60) * 60; a < toSec; a += step) {
+    if (stop && stop()) { map.cancelled = true; break; }
     const b = Math.min(a + step, Math.ceil(toSec / 60) * 60);
-    const u = "https://benchmarks.pyth.network/v1/shims/tradingview/history?symbol=" + encodeURIComponent(symbol) + "&resolution=1&from=" + a + "&to=" + b;
-    try { const j = await feeds.getJson(u, { pyth: true }); if (j && j.s === "ok" && Array.isArray(j.t)) j.t.forEach((t, i) => { if (j.c[i] > 0) map.set(Number(t), Number(j.c[i])); }); } catch (e) { state.warn = "Metals history: " + String(e.message || e).slice(0, 120); bad++; }
-    if (++n % 100 === 0) console.log("PYTH-PROGRESS", symbol, n + "/" + total, "failed " + bad, "prices " + map.size);
+    const u = "https://pyth.dourolabs.app/v1/fixed_rate@200ms/history?symbol=" + encodeURIComponent(symbol) + "&resolution=1&from=" + a + "&to=" + b;
+    try { const j = await feeds.getJson(u, { pyth: true, headers: { Authorization: "Bearer " + key } }); ok++; if (j && j.s === "ok" && Array.isArray(j.t)) j.t.forEach((t, i) => { if (j.c[i] > 0) map.set(Number(t), Number(j.c[i])); }); }
+    catch (e) { bad++; state.warn = "Pyth Pro history: " + String(e.message || e).slice(0, 120); if (!ok && bad >= 3) break; } // a bad key fails fast instead of looping
   }
   return map;
 }
-export async function fetchBtcMinutes(fromSec, toSec, product = "BTC-USD", stop = null) {
+// Thinly traded minutes have no candle: carry the last price forward (up to maxGap seconds) so every lookback minute has a price.
+function fillGaps(map, fromSec, toSec, maxGap = 1800) {
+  let last = 0, lastT = 0;
+  for (let t = Math.floor(fromSec / 60) * 60; t <= toSec; t += 60) {
+    const v = map.get(t);
+    if (v > 0) { last = v; lastT = t; } else if (last > 0 && t - lastT <= maxGap) map.set(t, last);
+  }
+}
+// Scale the stand-in to Pyth: the reference for a market's close is its own settle value, else the next window's target (= Pyth price at that boundary).
+function calibrate(map, refs, tag) {
+  const tgAt = new Map(); for (const r of refs || []) if (r && r.tg > 0) tgAt.set(r.close, r.tg);
+  const q = [];
+  for (const r of refs || []) { const ref = r.ex > 0 ? r.ex : tgAt.get(r.close + 900); const v = map.get(Math.floor(r.close / 60) * 60 - 60); if (ref > 0 && v > 0) q.push(ref / v); }
+  if (q.length < 8) { if (proxyInfo.n > 0) { for (const [k, v] of map) map.set(k, v * proxyInfo.ratio); return true; } return false; } // too few consecutive markets here: reuse the last measured ratio
+  q.sort((x, y) => x - y); const med = q[q.length >> 1], lo = q[Math.floor(q.length * 0.1)], hi = q[Math.floor(q.length * 0.9)];
+  if (!(med > 0.97 && med < 1.03) || hi - lo > 0.02) { state.warn = tag + " price check failed (ratio " + med.toFixed(4) + ", spread " + (hi - lo).toFixed(4) + "); using unscaled stand-in"; return false; }
+  for (const [k, v] of map) map.set(k, v * med);
+  Object.assign(proxyInfo, { ratio: med, n: q.length, at: Date.now(), src: tag });
+  try { fs.mkdirSync(path.dirname(PRFILE), { recursive: true }); fs.writeFileSync(PRFILE, JSON.stringify(proxyInfo)); } catch {}
+  console.log("PROXY-CALIBRATED", tag, "ratio", med.toFixed(5), "from", q.length, "markets");
+  return true;
+}
+export async function fetchPythMinutes(fromSec, toSec, symbol, stop = null, refs = null) {
+  const key = pythKey();
+  if (key) { const m = await fetchProMinutes(fromSec, toSec, symbol, key, stop); if (m.cancelled || m.size) return m; }
+  const stand = PROXY[symbol];
+  if (!stand) { state.warn = "No free price source for " + symbol + ". Add a Pyth API key (PYTH_API_KEY) on the server to download it."; return new Map(); }
+  const map = await fetchBtcMinutes(fromSec, toSec, stand, stop); // Coinbase candles
+  if (map.cancelled) return map;
+  fillGaps(map, fromSec, toSec);
+  calibrate(map, refs, stand);
+  return map;
+}
+export async function fetchBtcMinutes(fromSec, toSec, product = "BTC-USD", stop = null, refs = null) {
   const map = new Map(); let n = 0, bad = 0; const total = Math.ceil((toSec - fromSec) / (290 * 60)); // candle start (sec) -> close
-  if (/^(Metal|Commodities)\./.test(product)) return fetchPythMinutes(fromSec, toSec, product);
+  if (/^(Metal|Commodities)\./.test(product)) return fetchPythMinutes(fromSec, toSec, product, stop, refs);
   for (let a = Math.floor(fromSec / 60) * 60; a < toSec; a += 290 * 60) {
     if (stop && stop()) { map.cancelled = true; break; } // admin pressed Stop: quit reading prices now
     const b = Math.min(a + 290 * 60, Math.ceil(toSec / 60) * 60);
@@ -110,12 +152,12 @@ async function gate() { for (;;) { const n = Date.now(); if (n < liveHold) { awa
 export const auth = { sign: null };
 // Gold, silver and other metals come from Pyth, not Kalshi: they get their own gentle pacing and a few quick retries, so a Pyth hiccup never stalls the whole download or slows Kalshi requests.
 let pythNext = 0;
-async function pythJson(url) {
+async function pythJson(url, extra) {
   let last;
   for (let attempt = 0; attempt < 4; attempt++) {
     const w = pythNext - Date.now(); if (w > 0) await sleep(w); pythNext = Date.now() + 450;
     try {
-      const r = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(20000) }); const text = await r.text();
+      const r = await fetch(url, { headers: { ...HEADERS, ...((extra && extra.headers) || {}) }, signal: AbortSignal.timeout(20000) }); const text = await r.text();
       if (r.status === 429 || r.status >= 500) { last = new Error("Pyth prices answered HTTP " + r.status); pythNext = Date.now() + 3000 * (attempt + 1); continue; }
       if (!r.ok) { const e = new Error("Pyth prices HTTP " + r.status); e.status = r.status; throw e; }
       return JSON.parse(text);
@@ -124,7 +166,7 @@ async function pythJson(url) {
   throw last;
 }
 async function getJson(url, opts) {
-  if ((opts && opts.pyth) || !url.startsWith(BASE)) return pythJson(url); // price feeds (Coinbase, Pyth) are not Kalshi: they never wait on Kalshi's rate limit or the live-trading pause
+  if ((opts && opts.pyth) || !url.startsWith(BASE)) return pythJson(url, opts); // price feeds (Coinbase, Pyth) are not Kalshi: they never wait on Kalshi's rate limit or the live-trading pause
   let last;
   for (let attempt = 0; attempt < 12; attempt++) {
     await gate(); // a rate limit (429) is waited out for a few minutes before giving up
@@ -179,7 +221,7 @@ async function listSettled(series, fromSec, phase = () => {}) {
   const take = (m, live) => {
     if (m.result !== "yes" && m.result !== "no") return;
     const close = Date.parse(m.close_time) / 1000; if (!(close >= fromSec) || out.has(close) || !(num(m.floor_strike) > 0)) return;
-    out.set(close, { ticker: m.ticker, won: m.result === "yes", close, tg: num(m.floor_strike), ev: m.event_ticker || null, live });
+    out.set(close, { ticker: m.ticker, won: m.result === "yes", close, tg: num(m.floor_strike), ex: num(m.expiration_value), ev: m.event_ticker || null, live });
   };
   const pageAll = async (pth, params, live, label) => {
     let cursor = "", pages = 0;
@@ -345,13 +387,13 @@ export async function deepRunFor(a, days, perDay = 12, viaKeeper = false) {
     for (const arr of byDay.values()) { arr.sort((x, y) => x.close - y.close); const n = Math.min(perDay, arr.length); for (let i = 0; i < n; i++) queue.push(arr[Math.floor(((i + 0.5) * arr.length) / n)]); }
     d.total = queue.length; d.phase = "Reading prices"; const fresh = [];
     const worker = async () => { for (;;) { const m = queue.shift(); if (!m) return; if (ep !== EP[G]) { queue.length = 0; return; }
-      try { const { path: p, valid } = await readPath(series, m); if (valid >= 1) fresh.push({ cat: CATEGORY, asset: a, close: m.close, won: m.won, ev: m.ev, tg: m.tg, b: null, p, deep: true }); }
+      try { const { path: p, valid } = await readPath(series, m); if (valid >= 1) fresh.push({ cat: CATEGORY, asset: a, close: m.close, won: m.won, ev: m.ev, tg: m.tg, ex: m.ex, b: null, p, deep: true }); }
       catch (e) { d.warn = String(e.message || e).slice(0, 160); }
       d.done++; await sleep(paceMs); } };
     await Promise.all(Array.from({ length: 3 }, worker));
     if (fresh.length) {
       d.phase = "Reading " + COINS[a].label + " prices";
-      const lo = Math.min(...fresh.map((s) => s.close)) - B_LEN * 60 - 120, hi = Math.max(...fresh.map((s) => s.close)) + 60, map = await fetchBtcMinutes(lo, hi, product, () => ep !== EP[G]);
+      const lo = Math.min(...fresh.map((s) => s.close)) - B_LEN * 60 - 120, hi = Math.max(...fresh.map((s) => s.close)) + 60, map = await fetchBtcMinutes(lo, hi, product, () => ep !== EP[G], fresh);
       for (const s of fresh) s.b = buildCoin(map, s.close);
       const ok = fresh.filter((s) => s.b); if (ok.length) addSamples(a, ok); d.added = ok.length; saveDeepFor(a);
     }
@@ -382,12 +424,12 @@ export async function recentFor(a, days = 60, budgetMs = 40 * 60 * 1000) {
   const held = new Set(S.samples.map((x) => x.close)), queue = markets.filter((m) => !held.has(m.close)).sort((x, y) => y.close - x.close);
   k.total = queue.length; k.done = 0; k.phase = "Reading " + COINS[a].label + " prices"; const t0 = Date.now(), fresh = [];
   const worker = async () => { for (;;) { const m = queue.shift(); if (!m) return; if (ep !== EP[G]) { queue.length = 0; return; }
-    try { const { path: p, valid } = await readPath(series, m); if (valid >= 1) fresh.push({ cat: CATEGORY, asset: a, close: m.close, won: m.won, ev: m.ev, tg: m.tg, b: null, p, deep: false }); } catch (e) { k.error = String(e.message || e).slice(0, 160); }
+    try { const { path: p, valid } = await readPath(series, m); if (valid >= 1) fresh.push({ cat: CATEGORY, asset: a, close: m.close, won: m.won, ev: m.ev, tg: m.tg, ex: m.ex, b: null, p, deep: false }); } catch (e) { k.error = String(e.message || e).slice(0, 160); }
     k.done++; if (Date.now() - t0 > budgetMs) { queue.length = 0; return; } await sleep(paceMs); } };
   await Promise.all(Array.from({ length: 3 }, worker));
   if (!fresh.length) return 0;
   k.phase = "Reading " + COINS[a].label + " spot prices";
-  const lo = Math.min(...fresh.map((x) => x.close)) - B_LEN * 60 - 120, hi = Math.max(...fresh.map((x) => x.close)) + 60, map = await fetchBtcMinutes(lo, hi, product, () => ep !== EP[G]);
+  const lo = Math.min(...fresh.map((x) => x.close)) - B_LEN * 60 - 120, hi = Math.max(...fresh.map((x) => x.close)) + 60, map = await fetchBtcMinutes(lo, hi, product, () => ep !== EP[G], fresh);
   const ok = fresh.filter((x) => (x.b = buildCoin(map, x.close)));
   if (ok.length) { addSamples(a, ok); saveDeepFor(a); }
   return ok.length;

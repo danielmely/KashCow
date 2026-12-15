@@ -544,15 +544,24 @@ const feedsC = Object.fromEntries([["ETH", "ETH-USD", 0.6], ["SOL", "SOL-USD", 0
 const traceC = Object.fromEntries(ALT.map((a) => [a, []]));
 // Gold and silver prices come from Pyth (the source Kalshi settles on): live price from Hermes, recent minutes from Benchmarks.
 const pythIds = {};
+// Pyth now needs a paid API key. With PYTH_API_KEY set the exact Pyth feed is used; without it gold uses the free PAXG-USD stand-in on Coinbase, scaled by the ratio learned from Kalshi's settled markets (hist.proxyInfo).
+async function pythFetch(url) { const r = await fetch(url, { headers: { ...HEADERS, Authorization: "Bearer " + process.env.PYTH_API_KEY }, signal: AbortSignal.timeout(10000) }); if (!r.ok) throw new Error("Pyth HTTP " + r.status); return r.json(); }
 async function pythSpot(f) {
-  if (!pythIds[f.product]) { const base = f.product.split("/")[0].split(".").pop(); const j = await getJson("https://hermes.pyth.network/v2/price_feeds?query=" + encodeURIComponent(base)); const m = (Array.isArray(j) ? j : []).find((x) => x.attributes && x.attributes.symbol === f.product); if (m) pythIds[f.product] = m.id; }
-  const id = pythIds[f.product]; if (!id) return 0;
-  const j = await getJson("https://hermes.pyth.network/v2/updates/price/latest?parsed=true&ids[]=" + id), p = j && j.parsed && j.parsed[0] && j.parsed[0].price;
-  return p ? Number(p.price) * Math.pow(10, Number(p.expo)) : 0;
+  if (process.env.PYTH_API_KEY) {
+    try {
+      if (!pythIds[f.product]) { const base = f.product.split("/")[0].split(".").pop(); const j = await pythFetch("https://pyth.dourolabs.app/hermes/v2/price_feeds?query=" + encodeURIComponent(base)); const m = (Array.isArray(j) ? j : []).find((x) => x.attributes && x.attributes.symbol === f.product); if (m) pythIds[f.product] = m.id; }
+      const id = pythIds[f.product];
+      if (id) { const j = await pythFetch("https://pyth.dourolabs.app/hermes/v2/updates/price/latest?parsed=true&ids[]=" + id), p = j && j.parsed && j.parsed[0] && j.parsed[0].price; if (p) return Number(p.price) * Math.pow(10, Number(p.expo)); }
+    } catch {}
+  }
+  const st = hist.PROXY[f.product]; if (!st) return 0;
+  const j = await getJson("https://api.exchange.coinbase.com/products/" + st + "/ticker"), v = Number(j.price);
+  return v > 0 ? v * (hist.proxyInfo.ratio || 1) : 0;
 }
 async function pythCloses(symbol) {
-  const to = Math.floor(Date.now() / 1000), j = await getJson("https://benchmarks.pyth.network/v1/shims/tradingview/history?symbol=" + encodeURIComponent(symbol) + "&resolution=1&from=" + (to - 7200) + "&to=" + to);
-  return j && j.s === "ok" ? j.c.filter((x) => x > 0) : [];
+  const st = hist.PROXY[symbol]; if (!st) return [];
+  const rows = await getJson("https://api.exchange.coinbase.com/products/" + st + "/candles?granularity=60");
+  return (Array.isArray(rows) ? rows : []).map((x) => x[4]).filter((x) => x > 0).reverse();
 }
 async function coinLoop(a) {
   const f = feedsC[a]; let lastVol = 0, lastMk = 0;
@@ -1700,7 +1709,7 @@ app.post("/api/admin/downloads/start", users.requireOwner, (req, res) => { // bo
   res.json(dlInfo(m));
 });
 // one-time: after a deploy, start every commodity download that still needs data (flag file stops it repeating on later restarts)
-{ const flag = path.join(process.env.DATA_DIR || "./data", "comm-dl-v2.done");
+{ const flag = path.join(process.env.DATA_DIR || "./data", "comm-dl-v3.done");
   if (!fs.existsSync(flag)) setTimeout(() => { try { fs.mkdirSync(path.dirname(flag), { recursive: true }); fs.writeFileSync(flag, String(Date.now())); hist.resumeDownloads("comm"); const rows = dlRows("comm"); console.log("COMM-DL start", rows.map((x) => x.coin + ":" + (x.needs || "ok")).join(" ")); for (const x of rows) if (x.needs && !x.running) dlEnqueue(x.coin); } catch (e) { console.error("COMM-DL", e.message || e); } }, 90000); }
 app.get("/api/admin/streak/data", users.requireOwner, (req, res) => {
   const nc = stk.nextClose(), codes = Object.keys(hist.COINS).filter((c) => !COMM_SIDE.has(c));
@@ -2035,21 +2044,6 @@ app.post("/api/apple/notify", (req, res) => { // App Store Server Notifications 
 // ---- accounts ----
 app.post("/api/auth/signup", (req, res) => { const n0 = users.userList().length, r = users.signup(req.body && req.body.email, req.body && req.body.password, req.ip); if (r.ok) newAcct(n0, ""); res.status(r.ok ? 200 : 400).json(r); });
 import { verifyIdentityToken } from "./appleauth.js";
-// ---- leaderboard: opt-in, real-money results under the chat name; refreshed from each user's cached P&L at most every 5 minutes
-let lbCache = { t: 0, rows: [], busy: null };
-async function lbRows() {
-  if (Date.now() - lbCache.t < 300000) return lbCache.rows;
-  if (!lbCache.busy) lbCache.busy = (async () => {
-    const rows = [];
-    for (const m of users.lbUsers().slice(0, 60)) {
-      try { const p = await liveFor(m.uid).pnl(300000); if (p) rows.push({ name: m.name, day: p.day, cweek: p.cweek, week: p.week, month: p.month, all: p.all, n: p.n, winRate: p.n ? p.wins / p.n : null }); } catch {}
-    }
-    lbCache = { t: Date.now(), rows, busy: null };
-  })().catch(() => { lbCache.busy = null; });
-  await lbCache.busy; return lbCache.rows;
-}
-app.get("/api/leaderboard", users.requireUser, wrap(async (req, res) => { const rows = await lbRows(); res.json({ me: users.lbState(req.uid), rows }); }));
-app.post("/api/leaderboard/join", users.requireUser, wrap(async (req, res) => { const r = users.setLb(req.uid, !!(req.body && req.body.on)); if (r.error) return res.status(400).json(r); lbCache.t = 0; res.json(r); }));
 app.post("/api/auth/apple", wrap(async (req, res) => {
   const b = req.body || {}, v = await verifyIdentityToken(b.identityToken, { nonce: b.nonce });
   if (!v.ok) return res.status(401).json(v);
