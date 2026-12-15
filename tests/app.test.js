@@ -279,3 +279,18 @@ test("dash layout and combo order are saved per account and survive a reload", a
   assert.deepEqual(users.getPrefs(ub), {}, "other accounts are unaffected");
   assert.equal(users.getPrefs(ua).kc_dash_order, JSON.stringify(["live", "apk"]));
 });
+
+test("the real server starts up and answers requests", async () => {
+  // Catches start-up crashes (for example a helper used before it is defined) that a syntax check cannot see.
+  const { spawn } = await import("child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-boot-")), port = 8100 + Math.floor(Math.random() * 800);
+  const p = spawn(process.execPath, ["server.js"], { cwd: root, env: { ...process.env, DATA_DIR: dir, PORT: String(port) }, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "", exited = null; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d)); p.on("exit", (c) => (exited = c));
+  try {
+    let ok = false;
+    for (let i = 0; i < 80 && exited === null && !ok; i++) { await new Promise((r) => setTimeout(r, 250)); try { const r = await fetch("http://127.0.0.1:" + port + "/", { signal: AbortSignal.timeout(1500) }); ok = r.status > 0; } catch {} }
+    assert.ok(ok, "server did not start: " + out.slice(-600));
+    await new Promise((r) => setTimeout(r, 1500)); // let the first start-up jobs run
+    assert.equal(exited, null, "server crashed just after starting: " + out.slice(-600));
+  } finally { p.kill("SIGKILL"); }
+});
