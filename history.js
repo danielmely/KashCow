@@ -66,14 +66,14 @@ export async function fetchPythMinutes(fromSec, toSec, symbol) {
   return map;
 }
 export async function fetchBtcMinutes(fromSec, toSec, product = "BTC-USD", stop = null) {
-  const map = new Map(); // candle start (sec) -> close
+  const map = new Map(); let n = 0, bad = 0; const total = Math.ceil((toSec - fromSec) / (290 * 60)); // candle start (sec) -> close
   if (/^(Metal|Commodities)\./.test(product)) return fetchPythMinutes(fromSec, toSec, product);
   for (let a = Math.floor(fromSec / 60) * 60; a < toSec; a += 290 * 60) {
     if (stop && stop()) { map.cancelled = true; break; } // admin pressed Stop: quit reading prices now
     const b = Math.min(a + 290 * 60, Math.ceil(toSec / 60) * 60);
     const u = "https://api.exchange.coinbase.com/products/" + product + "/candles?granularity=60&start=" + new Date(a * 1000).toISOString() + "&end=" + new Date(b * 1000).toISOString();
-    try { const rows = await feeds.getJson(u); for (const r of rows) if (Array.isArray(r) && r[4] > 0) map.set(Number(r[0]), Number(r[4])); } catch (e) { state.warn = "Bitcoin history: " + String(e.message || e).slice(0, 120); }
-    await sleep(150);
+    try { const rows = await feeds.getJson(u); for (const r of rows) if (Array.isArray(r) && r[4] > 0) map.set(Number(r[0]), Number(r[4])); } catch (e) { state.warn = "Bitcoin history: " + String(e.message || e).slice(0, 120); bad++; }
+    if (++n % 200 === 0) console.log("PRICE-PROGRESS", product, n + "/" + total, "failed " + bad, "prices " + map.size);
   }
   return map;
 }
@@ -124,7 +124,7 @@ async function pythJson(url) {
   throw last;
 }
 async function getJson(url, opts) {
-  if (opts && opts.pyth) return pythJson(url);
+  if ((opts && opts.pyth) || !url.startsWith(BASE)) return pythJson(url); // price feeds (Coinbase, Pyth) are not Kalshi: they never wait on Kalshi's rate limit or the live-trading pause
   let last;
   for (let attempt = 0; attempt < 12; attempt++) {
     await gate(); // a rate limit (429) is waited out for a few minutes before giving up
