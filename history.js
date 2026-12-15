@@ -96,6 +96,7 @@ function calibrate(map, refs, tag) {
   console.log("PROXY-CALIBRATED", tag, "ratio", med.toFixed(5), "from", q.length, "markets");
   return true;
 }
+export const priceSourceOk = (a) => { const p = ((COINS[a] || {}).product) || ""; return !/^(Metal|Commodities)\./.test(p) || !!pythKey() || !!PROXY[p]; };
 export async function fetchPythMinutes(fromSec, toSec, symbol, stop = null, refs = null) {
   const key = pythKey();
   if (key) { const m = await fetchProMinutes(fromSec, toSec, symbol, key, stop); if (m.cancelled || m.size) return m; }
@@ -439,6 +440,7 @@ export let onKeep = null; export const setOnKeep = (f) => { onKeep = f; }; // se
 export const forceDeepFor = (a) => { KS(a).lastDeep = 0; };
 export async function keepCoin(a, force = false) {
   if (!coinOk(a) || a === "BTC") return false;
+  if (!priceSourceOk(a)) { const k = KS(a); k.status = "error"; k.phase = ""; k.error = "No free price source for " + COINS[a].label + " yet. Add a Pyth API key (PYTH_API_KEY) on the server to download it."; return false; }
   const G = grp(a); if (PA[G] && !force) return false; const ep = EP[G];
   const S = XS(a), k = KS(a); if (k.status === "running" || S.deep.status === "running") return false;
   Object.assign(k, { status: "running", error: null, added: 0 });

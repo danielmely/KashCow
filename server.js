@@ -1709,7 +1709,7 @@ app.post("/api/admin/downloads/start", users.requireOwner, (req, res) => { // bo
   res.json(dlInfo(m));
 });
 // one-time: after a deploy, start every commodity download that still needs data (flag file stops it repeating on later restarts)
-{ const flag = path.join(process.env.DATA_DIR || "./data", "comm-dl-v3.done");
+{ const flag = path.join(process.env.DATA_DIR || "./data", "comm-dl-v4.done");
   if (!fs.existsSync(flag)) setTimeout(() => { try { fs.mkdirSync(path.dirname(flag), { recursive: true }); fs.writeFileSync(flag, String(Date.now())); hist.resumeDownloads("comm"); const rows = dlRows("comm"); console.log("COMM-DL start", rows.map((x) => x.coin + ":" + (x.needs || "ok")).join(" ")); for (const x of rows) if (x.needs && !x.running) dlEnqueue(x.coin); } catch (e) { console.error("COMM-DL", e.message || e); } }, 90000); }
 app.get("/api/admin/streak/data", users.requireOwner, (req, res) => {
   const nc = stk.nextClose(), codes = Object.keys(hist.COINS).filter((c) => !COMM_SIDE.has(c));
