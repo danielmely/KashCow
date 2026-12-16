@@ -269,18 +269,24 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
     S.stopNote = null; S.armed = true; ev(`Real bot ARMED on ${S.botIds.join(", ")}: up to $${S.perBetCap} a bet, ${S.dailyLossLimit > 0 ? `stops at $${S.dailyLossLimit} down today` : "no daily stop"}.`);
     try { tell("start", `▶️ Bot started · $${S.perBetCap}/bet · ${S.dailyLossLimit > 0 ? `stops at -$${S.dailyLossLimit}` : "no daily stop"}`); } catch {}
   }
+  const within = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("Kalshi is slow to answer")), ms))]); // a stuck Kalshi call must never freeze a safety button
   async function kill() {
-    disarm("kill switch"); S.stopNote = "kill"; save();
+    disarm("kill switch"); S.stopNote = "kill"; save(); // the bot is off the instant this runs; the clean-up below only talks to Kalshi
+    const work = killWork().catch((e) => { try { ev("Kill switch clean-up failed: " + String(e.message || e).slice(0, 100)); } catch {} return { cancelled: 0, closed: 0, failed: 1, err: String(e.message || e).slice(0, 100) }; });
+    const first = await Promise.race([work, new Promise((r) => setTimeout(() => r(null), 6000))]);
+    return first || { cancelled: 0, closed: 0, failed: 0, pending: true }; // still closing in the background
+  }
+  async function killWork() {
     let cancelled = 0, err = null;
-    const own = mine(); try { const r = await api.get("/portfolio/orders?status=resting&limit=100"); for (const o of r.orders || []) { if (own && !own.has(o.ticker)) continue; try { await api.del("/portfolio/events/orders/" + o.order_id); cancelled++; } catch (e) { err = String(e.message || e).slice(0, 100); } } } catch (e) { err = String(e.message || e).slice(0, 100); }
+    const own = mine(); try { const r = await within(api.get("/portfolio/orders?status=resting&limit=100"), 20000); for (const o of r.orders || []) { if (own && !own.has(o.ticker)) continue; try { await within(api.del("/portfolio/events/orders/" + o.order_id), 20000); cancelled++; } catch (e) { err = String(e.message || e).slice(0, 100); } } } catch (e) { err = String(e.message || e).slice(0, 100); }
     // Then exit every open position: sell YES = an "ask" at 1¢, sell NO = a "bid" at 99¢ (V2 quotes the YES leg), immediate-or-cancel so it takes whatever the book offers right now.
     let closed = 0, failed = 0;
     try {
-      const r = await api.get("/portfolio/positions?limit=200&count_filter=position");
+      const r = await within(api.get("/portfolio/positions?limit=200&count_filter=position"), 20000);
       for (const p of r.market_positions || []) {
         const n = Number(p.position ?? p.position_fp) || 0; if (!n || (own && !own.has(p.ticker))) continue; // positions opened outside the app are left alone
         try {
-          await api.post("/portfolio/events/orders", { ticker: p.ticker, client_order_id: `kc_exit_${p.ticker}_${now()}`.slice(0, 64), side: n > 0 ? "ask" : "bid", count: String(Math.abs(n)), price: n > 0 ? "0.01" : "0.99", time_in_force: "immediate_or_cancel", self_trade_prevention_type: "taker_at_cross" });
+          await within(api.post("/portfolio/events/orders", { ticker: p.ticker, client_order_id: `kc_exit_${p.ticker}_${now()}`.slice(0, 64), side: n > 0 ? "ask" : "bid", count: String(Math.abs(n)), price: n > 0 ? "0.01" : "0.99", time_in_force: "immediate_or_cancel", self_trade_prevention_type: "taker_at_cross" }), 20000);
           closed++;
         } catch (e) { failed++; err = String(e.message || e).slice(0, 100); }
       }
@@ -292,9 +298,9 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
   async function endAfter(on) {
     if (!S.armed) { S.endAfter = false; save(); return { endAfter: false, stopped: false }; }
     if (!on) { S.endAfter = false; ev("Ending the session was cancelled; the bot keeps trading."); return { endAfter: false, stopped: false }; }
-    const snap = await snapshot(); snapCache = { t: now(), snap };
-    if (snap.open <= 0) { disarm("session ended (no trade was open)"); return { endAfter: false, stopped: true }; }
-    S.endAfter = true; ev("Ending the session: no new trades; the bot stops when the open trade finishes."); return { endAfter: true, stopped: false };
+    let snap = null; try { snap = snapCache && now() - snapCache.t < 20000 ? snapCache.snap : await within(snapshot(), 6000); snapCache = { t: now(), snap }; } catch {} // if Kalshi is slow, still stop new trades right now
+    if (snap && snap.open <= 0) { disarm("session ended (no trade was open)"); return { endAfter: false, stopped: true }; }
+    S.endAfter = true; save(); ev("Ending the session: no new trades; the bot stops when the open trade finishes."); return { endAfter: true, stopped: false };
   }
   let tgLast = 0;
   async function settleCheck() { // tell the user how each bot trade finished (only for trades this run announced)

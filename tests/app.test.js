@@ -307,3 +307,16 @@ test("sell early and stop loss in percent: 50% of the way to 100c sells a bet th
   const sl75 = backtest(dn, { ...base(200), slPct: 75 });
   assert.equal(sl75.pnl, h2.pnl, "a 75% stop is not hit by a dip to 50c from 75c");
 });
+
+test("kill switch and End session act at once even when Kalshi never answers", async () => {
+  const { createLive, loadLive } = await import("../live.js"), hang = () => new Promise(() => {});
+  const mk = () => { const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live.json")); st.armed = true; st.botIds = ["x"]; return createLive({ api: { get: hang, post: hang, del: hang }, getKeySet: () => true, state: st, persist: () => {} }); };
+  const a = mk(), t0 = Date.now(), r = await a.kill();
+  assert.equal(a.state.armed, false, "the bot is off straight away");
+  assert.equal(r.pending, true, "the clean-up carries on in the background");
+  assert.ok(Date.now() - t0 < 9000, "the button gets an answer within seconds");
+  const b = mk(), t1 = Date.now(), e = await b.endAfter(true);
+  assert.equal(e.endAfter, true, "no new trades start");
+  assert.equal(b.state.endAfter, true);
+  assert.ok(Date.now() - t1 < 9000, "End session answers within seconds");
+});
