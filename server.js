@@ -223,7 +223,7 @@ function comboRuleRun(P, by, raw) { // one combo rule over the saved history: re
   const one = (days) => { const lo = nowS - days * 86400, b = bets.filter((x) => x.close >= lo); let usd = 0, w = 0, cs = 0, peak = 0, dd = 0; const day = {}; for (const x of b) { usd += x.usd; if (x.win) w++; cs += x.cost; if (usd > peak) peak = usd; dd = Math.max(dd, peak - usd); const d = Math.floor(x.close / 86400); day[d] = (day[d] || 0) + x.usd; } const dv = Object.values(day);
     return { days, bets: b.length, windows: new Set(b.map((x) => x.close)).size, win: b.length ? Math.round(w / b.length * 1000) / 10 : null, usd: Math.round(usd * 100) / 100, roi: b.length ? Math.round(usd / (b.length * bet) * 1000) / 10 : null, avgPrice: b.length ? Math.round(cs / b.length * 10) / 10 : null, maxDrop: Math.round(dd * 100) / 100, worstDay: dv.length ? Math.round(Math.min(...dv) * 100) / 100 : null, bestDay: dv.length ? Math.round(Math.max(...dv) * 100) / 100 : null }; };
   if (raw) return bets; // read-only analysis wants every simulated bet
-  return [30, 90, 180, 365].map(one);
+  return [30, 60, 90, 180, 365].map(one);
 }
 const cbRealStats = () => { const d = []; for (const b of cbLoad()) { if (b.mode !== "live") continue; for (const x of b.bets || []) if (x.mode === "live" && x.status === "done" && x.cost > 0 && Number.isFinite(x.pnl)) d.push(x); } const n = d.length, w = d.filter((x) => x.win).length, cost = d.reduce((a, x) => a + x.cost, 0), pnl = d.reduce((a, x) => a + x.pnl, 0); return n ? { n, win: Math.round(w / n * 1000) / 10, roi: cost ? Math.round(pnl / cost * 1000) / 10 : null, usd: Math.round(pnl * 100) / 100 } : { n: 0 }; };
 // Back-test realism: the real bots only take combos at or above the account's minimum chance, and the real price runs about 3% over the multiplied leg prices, so the back test applies both as floors.
@@ -247,11 +247,12 @@ app.get("/api/admin/kcombo/best", users.requireOwner, (req, res) => { (async () 
     for (const [kmin, kmax] of [[3, 3], [2, 4], [1, 6], [5, 10], [10, 14]]) for (const minLeg of [67, 75, 80, 85, 90]) {
       await new Promise((r) => setImmediate(r)); tried++;
       const w = comboRuleRun({ n, kmin, kmax, minLeg, minCombo: minFloor, markup, bet, all: false, maxCombos: 5 }, by), d = Object.fromEntries(w.map((x) => [x.days, x]));
-      if (!(d[365].bets >= 100 && d[90].bets >= 15 && d[365].roi != null && d[90].roi != null)) continue;
-      out.push({ rule: { coins, n, kmin, kmax, minLeg, mode: "top" }, score: Math.min(d[90].roi, d[365].roi), wins: w });
+      if (!(d[365].bets >= 100 && d[90].bets >= 50 && d[60].bets >= 30 && d[30].bets >= 15 && d[30].roi != null && d[60].roi != null && d[90].roi != null)) continue;
+      out.push({ rule: { coins, n, kmin, kmax, minLeg, mode: "top" }, score: Math.min(d[30].roi, d[60].roi, d[90].roi), wins: w });
     } }
   out.sort((a, b) => b.score - a.score);
-  res.json({ tried, markup, bet, minCombo: minFloor, real: cbRealStats(), best: out.slice(0, 5) });
+  const picked = []; for (const n of [3, 4, 5, 6]) picked.push(...out.filter((x) => x.rule.n === n).slice(0, 2)); out.length = 0; out.push(...picked);
+  res.json({ tried, markup, bet, minCombo: minFloor, real: cbRealStats(), best: out });
   })().catch((e) => res.status(500).json({ error: String(e.message || e).slice(0, 200) })); });
 app.get("/api/admin/kcombo/test", users.requireOwner, (req, res) => {
   const legs = String(req.query.legs || "").split(",").map((x) => x.split(":")).filter((x) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(x[0]) && ["yes", "no"].includes(x[1])).slice(0, 6);
