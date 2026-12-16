@@ -66,3 +66,25 @@ export function sizing(trades, per = 5) {
   ];
   return rows;
 }
+
+// Threshold test: how big a lead (in bets) should the day have before betting more? Also tries a rolling "last 20 bets" momentum rule that ignores day boundaries.
+export function sizing2(trades, per = 5) {
+  const days = byDay(trades), U = per;
+  const sim = (name, mult, roll) => {
+    let cum = 0, peak = 0, dd = 0, staked = 0, prev = 0, upBets = 0, n = 0; const dayP = [], half = [0, 0], mid = days.length / 2, last = [];
+    days.forEach((d, di) => { let run = 0; for (const [, p] of d.tr) { const rs = last.reduce((a, b) => a + b, 0), m = mult(run, prev, rs), x = p * m; if (m > 1) upBets++; n++; run += x; cum += x; staked += m; half[di < mid ? 0 : 1] += x; last.push(p); if (last.length > 20) last.shift(); if (cum > peak) peak = cum; dd = Math.max(dd, peak - cum); } dayP.push(run); prev = run; });
+    let worstW = 0; for (let i = 0; i + 7 <= dayP.length; i++) worstW = Math.min(worstW, sum(dayP.slice(i, i + 7)));
+    return { rule: name, total: r2(cum), perBetAvg: r2(cum / Math.max(1, staked)), avgSize: r2(staked / Math.max(1, n)), pctBoosted: r2(upBets / Math.max(1, n) * 100), worstDay: r2(Math.min(0, ...dayP)), worstWeek: r2(worstW), maxDrawdown: r2(dd), firstHalf: r2(half[0]), secondHalf: r2(half[1]) };
+  };
+  const rows = [sim("normal size always", () => 1)];
+  for (const k of [2, 5, 10, 20]) {
+    rows.push(sim("1.5x when the day is up " + k + "+ bets", (run) => (run >= k * U ? 1.5 : 1)));
+    rows.push(sim("1.5x up " + k + "+, half down " + k + "+", (run) => (run >= k * U ? 1.5 : run <= -k * U ? 0.5 : 1)));
+    rows.push(sim("yesterday up: 1.5x, down: half, plus today up/down " + k + "+ (cap 2.25)", (run, prev) => { const a = prev > 0 ? 1.5 : prev < 0 ? 0.5 : 1, b = run >= k * U ? 1.5 : run <= -k * U ? 0.5 : 1; return Math.min(2.25, a * b); }));
+  }
+  rows.push(sim("rolling: 1.5x when the last 20 bets are up 2+ bets, half when down 2+", (run, prev, rs) => (rs >= 2 * U ? 1.5 : rs <= -2 * U ? 0.5 : 1)));
+  rows.push(sim("rolling: 1.5x when the last 20 bets are up 5+ bets, half when down 5+", (run, prev, rs) => (rs >= 5 * U ? 1.5 : rs <= -5 * U ? 0.5 : 1)));
+  rows.push(sim("control: 1.25x always", () => 1.25));
+  rows.push(sim("control: 1.5x always", () => 1.5));
+  return rows;
+}
