@@ -14,27 +14,29 @@ const fresh = () => ({ v: 1, armed: false, botId: null, botIds: [], perBetCap: 2
 export function sumPnl(positions, nowMs) {
   const D = 86400000, start = Math.floor((nowMs - 5 * 3600000) / D) * D + 5 * 3600000; // today 00:00 Eastern
   const wd = (Math.floor((nowMs - 5 * 3600000) / D) + 4) % 7, wkStart = start - ((wd + 6) % 7) * D; // this Monday 00:00 Eastern: the calendar week resets each Monday
-  const out = { day: 0, prev: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 };
+  const out = { last20: 0, day: 0, prev: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 };
   const num = (x) => { const n = Number(x); return Number.isFinite(n) ? n : 0; };
+  const recent = [];
   for (const r of positions) {
     const t = Date.parse(r.last_updated_ts || r.settled_time); if (!Number.isFinite(t)) continue;
     const p = num(r.realized_pnl_dollars) - num(r.fees_paid_dollars);
-    out.all += p; out.n++; if (p > 0.005) out.wins++; else if (p < -0.005) out.losses++;
+    recent.push([t, p]); out.all += p; out.n++; if (p > 0.005) out.wins++; else if (p < -0.005) out.losses++;
     if (t >= start - 364 * D) out.year += p;
     if (t >= start - 29 * D) out.month += p;
     if (t >= start - 6 * D) out.week += p;
     if (t >= start) out.day += p; else if (t >= start - D) out.prev += p;
     if (t >= wkStart) out.cweek += p;
   }
-  for (const k of ["day", "prev", "cweek", "week", "month", "year", "all"]) out[k] = Math.round(out[k] * 100) / 100;
+  recent.sort((a, b) => a[0] - b[0]); for (const x of recent.slice(-20)) out.last20 += x[1];
+  for (const k of ["last20", "day", "prev", "cweek", "week", "month", "year", "all"]) out[k] = Math.round(out[k] * 100) / 100;
   return out;
 }
-// Adaptive Sizing: bigger bets after a winning day and while today is up, smaller after a losing day and while today is down. A bet is the user's normal per-bet amount; the most it ever grows to is 2.25x.
-export function adaptiveMult(day, prev, base) {
-  const b = Math.max(1, Number(base) || 1), a = prev > 0.005 ? 1.5 : prev < -0.005 ? 0.5 : 1, w = day >= 2 * b ? 1.5 : day <= -2 * b ? 0.5 : 1;
-  return { mult: Math.min(2.25, a * w), yesterday: a, today: w };
+// Adaptive Sizing: look at the last 20 settled bets. Up 2 or more bets: bet 1.5x. Down 2 or more bets: bet half. Otherwise normal. A bet is the user's normal per-bet amount.
+export function adaptiveMult(last20, base) {
+  const b = Math.max(1, Number(base) || 1), m = last20 >= 2 * b ? 1.5 : last20 <= -2 * b ? 0.5 : 1;
+  return { mult: m, last20 };
 }
-export const ADAPT_MAX = 2.25;
+export const ADAPT_MAX = 1.5;
 export function loadLive(file = FILE()) { try { return { ...fresh(), ...JSON.parse(fs.readFileSync(file, "utf8")) }; } catch { return fresh(); } }
 const clamp = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 const cents = (x) => Math.round(Number(x) * 100);
@@ -173,7 +175,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
         if (S.sizing === "martingale") cap = Math.min(cap * Math.pow(clamp(S.mgMult, 1.1, 5, 2), Math.min(rc.streak, Math.round(clamp(S.mgMax, 1, 10, 4)))), HARD.perBetCap * 100); // bigger after each loss in a row, never above the platform ceiling
         else { const unit = limit / 100, pw = (rc.w + unit * 30) / (rc.n + 30), f = (pw - unit) / (1 - unit); if (f <= 0) return { skipped: "Kelly sees no edge" }; cap = Math.min(cap, snap.balance * Math.min(1, f * clamp(S.kFrac, 0.05, 1, 0.25))); } // Kelly never goes above your per-bet cap
       }
-      if (S.adaptive && !(e.capUsd > 0) && !(e.capPct > 0)) { const v = pnlCache && now() - pnlCache.t < 600000 ? pnlCache.v : null; if (v) { adaptM = adaptiveMult(v.day, v.prev, S.perBetCap).mult; cap = S.perBetCap * 100 * adaptM; } } // no recent results to go by: normal size
+      if (S.adaptive && !(e.capUsd > 0) && !(e.capPct > 0)) { const v = pnlCache && now() - pnlCache.t < 600000 ? pnlCache.v : null; if (v) { adaptM = adaptiveMult(v.last20, S.perBetCap).mult; cap = S.perBetCap * 100 * adaptM; } } // no recent results to go by: normal size
       if (adaptM < 1 && cap < limit && S.perBetCap * 100 >= limit) cap = limit; // a shrunk bet still buys one contract if a normal bet could
       const room = Math.min(cap, snap.balance, S.maxOpen * 100 - snap.open);
       const count0 = Math.floor(room / limit), count1 = count0;
@@ -343,7 +345,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
   }
   async function tick() { // called every few seconds by the server
     try { await settleCheck(); } catch {}
-    if (S.armed && S.adaptive) { try { const v = await pnl(60000), am = adaptiveMult(v.day, v.prev, S.perBetCap); if (am.mult !== (S.adaptMult || 1)) { S.adaptMult = am.mult; ev(`Adaptive Sizing: bets are now ${am.mult}× ($${(S.perBetCap * am.mult).toFixed(2)}): yesterday ${v.prev >= 0 ? "+" : "-"}$${Math.abs(v.prev).toFixed(2)}, today ${v.day >= 0 ? "+" : "-"}$${Math.abs(v.day).toFixed(2)}.`); } } catch {} }
+    if (S.armed && S.adaptive) { try { const v = await pnl(60000), am = adaptiveMult(v.last20, S.perBetCap); if (am.mult !== (S.adaptMult || 1)) { S.adaptMult = am.mult; ev(`Adaptive Sizing: bets are now ${am.mult}× ($${(S.perBetCap * am.mult).toFixed(2)}): your last 20 bets are ${v.last20 >= 0 ? "+" : "-"}$${Math.abs(v.last20).toFixed(2)}.`); } } catch {} }
     if (S.armed && S.maxSell) { try { await maxSellCheck(); } catch {} }
     try { await profitCheck(); } catch {}
     if (!S.armed || !S.endAfter) return;
