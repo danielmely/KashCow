@@ -1326,6 +1326,14 @@ setInterval(cbReportCheck, 30 * 60000).unref?.(); setTimeout(cbReportCheck, 4500
 app.get("/api/admin/kcombo/report.csv", users.requireOwner, (req, res) => { try { const f = cbRepFile("combo-30d-report.csv"); const csv = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : cbReport(cbLoad().filter((b) => b.mode === "live")).csv; res.setHeader("Content-Type", "text/csv"); res.send(csv); } catch (e) { res.status(500).json({ error: "Could not build the report." }); } });
 let cbBusy = false;
 const why = (bot, k) => { bot.skips = (bot.skips || 0) + 1; bot.why = bot.why || {}; bot.why[k] = (bot.why[k] || 0) + 1; };
+// Shadow log: every combo signal a live bot skipped (with the reason, model chance, and Kalshi's price when it had one) is recorded and settled later, so we can see whether the skips were right. Places no orders.
+const SHADOW = () => path.join(process.env.DATA_DIR || "./data", "combo-shadow.json");
+let shadow = null, shKeys = null, shDirty = false; const shRes = new Map();
+const shLoad = () => { if (!shadow) { try { shadow = JSON.parse(fs.readFileSync(SHADOW(), "utf8")); } catch { shadow = []; } if (!Array.isArray(shadow)) shadow = []; shKeys = new Set(shadow.map((x) => x.k)); } return shadow; };
+const shAdd = (bot, why, legs, p, ask, closeAt) => { try { const L = shLoad(), k = bot.id + "|" + closeAt + "|" + legs.map((l) => l.ticker + l.side).join(","); if (shKeys.has(k)) return; shKeys.add(k); L.push({ k, t: Date.now(), bot: bot.name, why, closeAt, legs: legs.map((l) => ({ ticker: l.ticker, side: l.side, px: l.px })), p: Math.round(p * 10) / 10, ask: ask || null }); if (L.length > 8000) { for (const x of L.splice(0, 800)) shKeys.delete(x.k); } shDirty = true; } catch {} };
+async function shSettle() { try { const L = shLoad(), now = Date.now(); let fetched = 0; for (const x of L) { if (x.done || now < x.closeAt + 90000) continue; const rs = []; for (const l of x.legs) { let r = shRes.get(l.ticker); if (!r && fetched < 6) { fetched++; try { r = ((await getJson(BASE + "/markets/" + encodeURIComponent(l.ticker))).market || {}).result; if (r === "yes" || r === "no") shRes.set(l.ticker, r); } catch {} } rs.push(r); } if (rs.every((r) => r === "yes" || r === "no")) { x.win = x.legs.every((l, i) => rs[i] === l.side); x.done = 1; shDirty = true; } else if (now > x.closeAt + 6 * 3600000) { x.done = 2; shDirty = true; } if (fetched >= 6) break; } if (shRes.size > 400) shRes.clear(); if (shDirty) { shDirty = false; fs.writeFileSync(SHADOW(), JSON.stringify(shLoad())); } } catch {} }
+{ const t = setInterval(() => { shSettle(); }, 60000); if (t.unref) t.unref(); const t2 = setInterval(() => { try { const r = dayrule.shadowSummary(shLoad(), strat.feeC); if (r.settled) console.log("COMBOSHADOW-SUM " + JSON.stringify(r)); } catch {} }, 3600000); if (t2.unref) t2.unref(); }
+app.get("/api/admin/kcombo/shadow", users.requireOwner, (_req, res) => res.json(dayrule.shadowSummary(shLoad(), strat.feeC)));
 async function cbTick() {
   if (cbBusy) return; cbBusy = true;
   try {
@@ -1348,13 +1356,13 @@ async function cbTick() {
         if (bot.mode === "paper") { const c = p * (1 + R.markup / 100) + 1; if (!(c >= 1 && c < 99)) continue; bot.bets.push({ t: now, closeAt: key * 1000, legs, p: Math.round(p * 10) / 10, cost: Math.round((c + strat.feeC(c)) * 100) / 100, stake: R.bet, mode: "paper", status: "open" }); continue; }
         try {
           const rk = cbRisk(), lt = cbLiveToday(), stake = Math.min(R.bet, rk.perBetCap);
-          if (p < rk.minCombo) { why(bot, "lowChance"); continue; }
+          if (p < rk.minCombo) { why(bot, "lowChance"); shAdd(bot, "lowChance", legs, p, null, key * 1000); continue; }
           if (lt.halt) { why(bot, "stoppedForDay"); continue; }
           if (lt.open + stake > rk.maxOpen) { why(bot, "maxOpen"); continue; }
           if ((bot.spent[day] || 0) + stake > bot.dailyCap) { why(bot, "dailyCap"); continue; }
           const q = await comboDoQuote(bot.uid, legs.map((l) => ({ coin: l.coin, side: l.side })), stake);
-          if (rk.maxPrice > 0 && q.askCents > rk.maxPrice) { retry = true; why(bot, "priceCap"); console.log("COMBO-BOT skip over max price " + JSON.stringify({ bot: bot.name, ask: q.askCents, max: rk.maxPrice })); continue; }
-          if (q.askCents > q.multCents * (1 + bot.maxExtra / 100) || q.cost + (bot.spent[day] || 0) > bot.dailyCap || q.cost + lt.open > rk.maxOpen) { retry = true; why(bot, "priceTooHigh"); console.log("COMBO-BOT skip " + JSON.stringify({ bot: bot.name, ask: q.askCents, mult: q.multCents, max: bot.maxExtra })); continue; }
+          if (rk.maxPrice > 0 && q.askCents > rk.maxPrice) { retry = true; why(bot, "priceCap"); shAdd(bot, "priceCap", legs, p, q.askCents, key * 1000); console.log("COMBO-BOT skip over max price " + JSON.stringify({ bot: bot.name, ask: q.askCents, max: rk.maxPrice })); continue; }
+          if (q.askCents > q.multCents * (1 + bot.maxExtra / 100) || q.cost + (bot.spent[day] || 0) > bot.dailyCap || q.cost + lt.open > rk.maxOpen) { retry = true; why(bot, "priceTooHigh"); shAdd(bot, "priceTooHigh", legs, p, q.askCents, key * 1000); console.log("COMBO-BOT skip " + JSON.stringify({ bot: bot.name, ask: q.askCents, mult: q.multCents, max: bot.maxExtra })); continue; }
           const r = await comboDoBet(bot.uid, q.token); bot.spent[day] = (bot.spent[day] || 0) + r.cost;
           bot.bets.push({ t: now, closeAt: r.closeAt, legs, p: Math.round(p * 10) / 10, cost: r.cost, contracts: r.contracts, askCents: q.askCents, mode: "live", status: "open" }); console.log("COMBO-BOT live " + JSON.stringify({ bot: bot.name, ask: q.askCents, cost: r.cost }));
         } catch (e) { retry = true; why(bot, /No market maker/.test(String(e.message)) ? "noQuote" : "error"); console.log("COMBO-BOT live failed " + String(e.message || e).slice(0, 160)); }

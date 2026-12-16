@@ -401,3 +401,10 @@ test("a flat 50-cent price is checked against the live market before ordering, e
   ask = "0.80"; const r3 = await live.onEntry("b1", { ticker: "KXBTC15M-SEVENTY", side: "yes", ask: 80, tier: 1, close: Date.now() + 600000 });
   assert.ok(orders.length >= 2, "other prices are unchanged with the setting off: " + JSON.stringify(r3));
 });
+
+test("skipped combo signals are summarized by reason with the win rate and the result at Kalshi's price", async () => {
+  const { shadowSummary } = await import("../dayrule.js"), fee = () => 1;
+  const L = [{ why: "priceTooHigh", legs: [1, 2, 3], p: 80, ask: 80, win: true, done: 1 }, { why: "priceTooHigh", legs: [1, 2, 3], p: 80, ask: 80, win: false, done: 1 }, { why: "lowChance", legs: [1, 2, 3, 4], p: 60, ask: null, win: true, done: 1 }, { why: "lowChance", legs: [1, 2], p: 60, ask: null, done: 0 }];
+  const r = shadowSummary(L, fee); assert.equal(r.settled, 3); assert.equal(r.waiting, 1);
+  assert.equal(r.by.priceTooHigh.win, 50); assert.equal(r.by.priceTooHigh.withAsk, 2); assert.equal(r.by.priceTooHigh.roiAtAsk, -38.27); assert.equal(r.by["lowChance 4L"].n, 1); assert.equal(r.by.lowChance.roiAtAsk, null);
+});

@@ -102,3 +102,11 @@ export function priceTests(trades, bucketOf, BUCKETS) {
   const tk = taken.reduce((a, x) => a + x[1], 0), h1 = taken.filter((x) => x[0] < midT).reduce((a, x) => a + x[1], 0), h2 = tk - h1, n1 = T.filter((x) => x[0] < midT).reduce((a, x) => a + x[1], 0);
   return { buckets, maxPx, needEdge: { rule: "skip price ranges losing over the last 14 days", kept: taken.length, skipped, total: r2(tk), normalTotal: r2(tot), change: r2(tk - tot), skippedWouldHaveMade: r2(skippedPnl), firstHalf: r2(h1), secondHalf: r2(h2), normalFirstHalf: r2(n1), normalSecondHalf: r2(tot - n1) } };
 }
+
+// Skipped combo signals: what would they have done? Entries: {why, legs:[..], p (model chance %), ask (cents or null), win, done}.
+export function shadowSummary(list, feeC) {
+  const done = list.filter((x) => x.done === 1), by = {}, add = (key, x) => { const a = (by[key] ||= { n: 0, w: 0, p: 0, k: 0, cost: 0, pnl: 0 }); a.n++; if (x.win) a.w++; a.p += x.p; if (x.ask > 0) { const c = (x.ask + feeC(x.ask)) / 100; a.k++; a.cost += c; a.pnl += x.win ? 1 - c : -c; } };
+  for (const x of done) { add(x.why, x); add(x.why + " " + (x.legs || []).length + "L", x); }
+  const out = {}; for (const [k, a] of Object.entries(by)) out[k] = { n: a.n, win: r2(a.w / a.n * 100), avgP: r2(a.p / a.n), withAsk: a.k, roiAtAsk: a.cost ? r2(a.pnl / a.cost * 100) : null, pnlPerDollar: a.k ? r2(a.pnl / a.k) : null };
+  return { settled: done.length, waiting: list.filter((x) => !x.done).length, by: out };
+}
