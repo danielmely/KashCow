@@ -377,3 +377,12 @@ test("Adaptive Sizing: sizes by the last 20 bets, 1.5x at most, and the live bot
   st0.adaptive = false; orders.length = 0; await live.onEntry("b1", { ticker: "KXBTC15M-NORMAL", side: "yes", ask: 80, tier: 1, close: Date.now() + 600000 });
   assert.ok(Number(orders[0].count) * 82 / 100 <= 10, "normal size when off");
 });
+
+test("price toggles what-if: skip-above-X and skip-losing-ranges are replayed from trades with an entry price", async () => {
+  const dr = await import("../dayrule.js"), lv = await import("../live.js"), t = [];
+  for (let i = 0; i < 60; i++) t.push([1700000000 + i * 900, i % 5 === 0 ? -9.6 : 0.4, 96]); // the 96-97c range loses 1 in 5
+  for (let i = 0; i < 60; i++) t.push([1700000000 + i * 900 + 1, 0.6, 80]);
+  const r = dr.priceTests(t, lv.bucketOf, lv.BUCKETS), c95 = r.maxPx.find((x) => x.rule === "skip bets over 95c");
+  assert.equal(c95.skipped, 60); assert.ok(c95.change > 0, "skipping the losing high-price bets helps here");
+  assert.ok(r.needEdge.skipped > 0 && r.needEdge.kept + r.needEdge.skipped === 120);
+});

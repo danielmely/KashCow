@@ -88,3 +88,17 @@ export function sizing2(trades, per = 5) {
   rows.push(sim("control: 1.5x always", () => 1.5));
   return rows;
 }
+
+// Price toggles: would "skip bets priced above X cents" or "skip price ranges that are losing money" have helped? Trades are [closeSeconds, pnl$, entryCostCents].
+export function priceTests(trades, bucketOf, BUCKETS) {
+  const T = trades.filter((x) => x.length > 2 && Number.isFinite(x[2])).sort((a, b) => a[0] - b[0]), tot = T.reduce((a, x) => a + x[1], 0), midT = T.length ? T[Math.floor(T.length / 2)][0] : 0;
+  const buckets = BUCKETS.map(([lo, hi, name]) => { const g = T.filter((x) => { const c = Math.round(x[2]); return c >= lo && c <= hi; }); return { range: name, bets: g.length, win: g.length ? r2(g.filter((x) => x[1] > 0).length / g.length * 100) : null, total: r2(g.reduce((a, x) => a + x[1], 0)) }; });
+  const maxPx = [90, 93, 95, 97].map((cap) => { const kept = T.filter((x) => x[2] <= cap), out = T.filter((x) => x[2] > cap), kt = kept.reduce((a, x) => a + x[1], 0), ot = out.reduce((a, x) => a + x[1], 0);
+    return { rule: "skip bets over " + cap + "c", kept: kept.length, skipped: out.length, total: r2(kt), normalTotal: r2(tot), change: r2(kt - tot), skippedWouldHaveMade: r2(ot), skippedWinPct: out.length ? r2(out.filter((x) => x[1] > 0).length / out.length * 100) : null }; });
+  // needEdge, same as live: a price range is skipped when your own taken trades there over the last 14 days (10+ of them) lost money. Skipped bets stop adding data.
+  const taken = [], byB = BUCKETS.map(() => []), W = 14 * 86400; let skipped = 0, skippedPnl = 0;
+  for (const x of T) { const b = bucketOf(Math.round(x[2])); if (b < 0) { taken.push(x); continue; } const arr = byB[b]; while (arr.length && arr[0][0] < x[0] - W) arr.shift(); const settled = arr.filter((y) => y[0] <= x[0]), pnl = settled.reduce((a, y) => a + y[1], 0);
+    if (settled.length >= 10 && pnl < 0) { skipped++; skippedPnl += x[1]; continue; } arr.push(x); taken.push(x); }
+  const tk = taken.reduce((a, x) => a + x[1], 0), h1 = taken.filter((x) => x[0] < midT).reduce((a, x) => a + x[1], 0), h2 = tk - h1, n1 = T.filter((x) => x[0] < midT).reduce((a, x) => a + x[1], 0);
+  return { buckets, maxPx, needEdge: { rule: "skip price ranges losing over the last 14 days", kept: taken.length, skipped, total: r2(tk), normalTotal: r2(tot), change: r2(tk - tot), skippedWouldHaveMade: r2(skippedPnl), firstHalf: r2(h1), secondHalf: r2(h2), normalFirstHalf: r2(n1), normalSecondHalf: r2(tot - n1) } };
+}
