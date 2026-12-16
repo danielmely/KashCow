@@ -354,3 +354,28 @@ test("sizing what-ifs: baseline equals the plain total and betting more after wi
   assert.ok(ctl.total > base.total, "the control just scales everything");
   assert.ok(Math.abs(ctl.perBetAvg - base.perBetAvg) < 1e-6, "scaling everything leaves the per-bet average unchanged");
 });
+
+test("Adaptive Sizing: sizes by yesterday and today, caps at 2.25x, and the live bot orders the scaled amount", async () => {
+  const { adaptiveMult, createLive, loadLive, sumPnl } = await import("../live.js");
+  assert.equal(adaptiveMult(0, 0, 10).mult, 1);
+  assert.equal(adaptiveMult(0, 5, 10).mult, 1.5, "after a winning day");
+  assert.equal(adaptiveMult(0, -5, 10).mult, 0.5, "after a losing day");
+  assert.equal(adaptiveMult(25, 5, 10).mult, 2.25, "winning day and today up 2+ bets: capped at 2.25x");
+  assert.equal(adaptiveMult(-25, -5, 10).mult, 0.25, "losing day and today down 2+ bets");
+  assert.equal(adaptiveMult(19, 0, 10).mult, 1, "up less than 2 bets: normal");
+  const D = 86400000, nowMs = Date.UTC(2026, 11, 16, 15), st = Math.floor((nowMs - 5 * 3600000) / D) * D + 5 * 3600000;
+  const rows = [{ ticker: "A", realized_pnl_dollars: "30", fees_paid_dollars: "1", last_updated_ts: new Date(st + 3600000).toISOString() }, { ticker: "B", realized_pnl_dollars: "-4", fees_paid_dollars: "0", last_updated_ts: new Date(st - 3600000).toISOString() }];
+  const sp = sumPnl(rows, nowMs); assert.equal(sp.day, 29); assert.equal(sp.prev, -4, "yesterday is reported on its own");
+  // live bot: a $10 base bet becomes $22.50 when yesterday won and today is up $25+
+  const orders = [], today = new Date().toISOString(), yday = new Date(Date.now() - 86400000).toISOString();
+  const api = { get: async (p) => (p.startsWith("/portfolio/balance") ? { balance: 100000 } : p.includes("settlement_status=all") ? { market_positions: [{ ticker: "KXBTC15M-OLD", realized_pnl_dollars: "40", fees_paid_dollars: "0", last_updated_ts: today }, { ticker: "KXBTC15M-OLD2", realized_pnl_dollars: "10", fees_paid_dollars: "0", last_updated_ts: yday }] } : p.startsWith("/portfolio/positions") ? { market_positions: [] } : {}), post: async (p, b) => { if (b && b.count) orders.push(b); return { fill_count: Number(b.count) || 0, remaining_count: 0, average_fill_price: 0.8, order_id: "o" + orders.length }; }, del: async () => ({}) };
+  const st0 = loadLive(path.join(process.env.DATA_DIR, "no-such-live-adapt.json")); st0.armed = true; st0.botIds = ["b1"]; st0.perBetCap = 10; st0.maxOpen = 500; st0.depthCap = false; st0.adaptive = true;
+  const live = createLive({ api, getKeySet: () => true, state: st0, persist: () => {} });
+  await live.view(); // fills the results cache the sizing reads
+  const r = await live.onEntry("b1", { ticker: "KXBTC15M-ADAPT", side: "yes", ask: 80, tier: 1, close: Date.now() + 600000 });
+  assert.ok(orders.length >= 1, "an order was sent: " + JSON.stringify(r));
+  const spent = Number(orders[0].count) * 82 / 100;
+  assert.ok(spent > 19 && spent <= 22.5, "about $22.50 instead of $10, spent " + spent);
+  st0.adaptive = false; orders.length = 0; await live.onEntry("b1", { ticker: "KXBTC15M-NORMAL", side: "yes", ask: 80, tier: 1, close: Date.now() + 600000 });
+  assert.ok(Number(orders[0].count) * 82 / 100 <= 10, "normal size when off");
+});
