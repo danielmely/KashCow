@@ -294,3 +294,16 @@ test("the real server starts up and answers requests", async () => {
     assert.equal(exited, null, "server crashed just after starting: " + out.slice(-600));
   } finally { p.kill("SIGKILL"); }
 });
+
+test("sell early and stop loss in percent: 50% of the way to 100c sells a bet that later loses, 25% stop sells one that later wins", async () => {
+  const { backtest } = await import("../backtest.js");
+  const mk = (i, mid, won) => { const b = Array.from({ length: 31 }, () => 100); const p = new Array(31).fill(255); for (let k = 1; k <= 14; k++) p[k] = k === 4 ? 75 : k === 3 ? mid : 75; return { b: Float32Array.from(b), p: Uint8Array.from(p), tg: 100, won, close: 1.7e9 + i * 900, cat: "BTC" }; };
+  const base = (n) => ({ kinds: ["favorite"], minutes: [4], days: 9999, now: (1.7e9 + n * 900 + 10) * 1000, sizeMode: "fixed", fixed: 10 });
+  const up = Array.from({ length: 200 }, (_, i) => mk(i, 90, false)), hold = backtest(up, base(200)), tp = backtest(up, { ...base(200), tpPct: 50 }), never = backtest(up, { ...base(200), tp: 0 });
+  assert.ok(tp.pnl > hold.pnl, "selling at 50% of the way up beats holding a bet that ends up losing");
+  assert.equal(never.pnl, hold.pnl, "Never holds to the end");
+  const dn = Array.from({ length: 200 }, (_, i) => mk(i, 50, true)), h2 = backtest(dn, base(200)), sl = backtest(dn, { ...base(200), slPct: 25 });
+  assert.ok(sl.pnl < h2.pnl, "a 25% stop sells a bet that dips and would have won");
+  const sl75 = backtest(dn, { ...base(200), slPct: 75 });
+  assert.equal(sl75.pnl, h2.pnl, "a 75% stop is not hit by a dip to 50c from 75c");
+});

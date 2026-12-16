@@ -1718,19 +1718,22 @@ app.get("/api/admin/streak/data", users.requireOwner, (req, res) => {
     test: { running: STKW.running, p: STKW.p, err: STKW.err, at: STKW.res ? STKW.res.at : 0, days: STKW.res ? STKW.res.days : 0, tested: STKW.res ? STKW.res.tested : 0, rows: STKW.res ? STKW.res.all.map((x) => ({ coin: x.coin, n: x.vr ? x.vr.n : 0, mode: x.vr ? x.vr.mode : 0, side: x.side, min: x.min, trades: x.trades, win: x.win, pnl: x.pnl, roi: x.roi, oos: x.oos, holds: x.holds })).sort((a, b) => (b.holds - a.holds) || (b.pnl - a.pnl)).slice(0, 800) : [] } });
 });
 // ---- admin: strategy and profit sweep (Live page). Tests every preset, saved bot and a grid of single-pattern bots on each coin at the live bet size; keeps only ones profitable in every window and in both halves of the year.
-const LSW_FILE = path.join(process.env.DATA_DIR || "./data", "live-sweep.json");
-let lswRun = { running: false, done: 0, total: 0, startedAt: null, note: "" }, lswRes = (() => { try { return JSON.parse(fs.readFileSync(LSW_FILE, "utf8")); } catch { return null; } })();
-async function lswJob(uid) {
+const LSW_FILES = { crypto: path.join(process.env.DATA_DIR || "./data", "live-sweep.json"), comm: path.join(process.env.DATA_DIR || "./data", "live-sweep-comm.json") }, lswMode = (q) => (q === "comm" ? "comm" : "crypto");
+const lswRunM = { crypto: { running: false, done: 0, total: 0, startedAt: null, note: "" }, comm: { running: false, done: 0, total: 0, startedAt: null, note: "" } }, lswResM = { crypto: null, comm: null };
+for (const m of ["crypto", "comm"]) { try { lswResM[m] = JSON.parse(fs.readFileSync(LSW_FILES[m], "utf8")); } catch {} }
+async function lswJob(uid, mode = "crypto") {
+  const lswRun = lswRunM[mode], LCOINS = mode === "comm" ? COMM_SW : ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"];
   const S = liveFor(uid).state, per = Math.max(1, S.perBetCap || 5), skipC = new Set(S.skipCoins || []), skipH = new Set(S.skipHours || []), DAY = 86400000, t0 = Date.now(), cands = [], seen = new Set();
-  const add = (name, cfg, coin, src) => { if (!cfg || !(cfg.kinds || []).length || cfg.kinds.includes("learner")) return; const c = hist.coinOk(coin) ? coin : "BTC"; if (skipC.has(c) || !["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(c)) return; const key = JSON.stringify([c, cfg.kinds, cfg.minutes, cfg.kp, cfg.sides, cfg.stack, cfg.sl, cfg.tp, cfg.combo]); if (seen.has(key)) return; seen.add(key); cands.push({ name, cfg, coin: c, src }); };
+  const add = (name, cfg, coin, src) => { if (!cfg || !(cfg.kinds || []).length || cfg.kinds.includes("learner")) return; const c = hist.coinOk(coin) ? coin : "BTC"; if (skipC.has(c) || !LCOINS.includes(c)) return; const key = JSON.stringify([c, cfg.kinds, cfg.minutes, cfg.kp, cfg.sides, cfg.stack, cfg.sl, cfg.tp, cfg.combo]); if (seen.has(key)) return; seen.add(key); cands.push({ name, cfg, coin: c, src }); };
   for (const [k, pr] of Object.entries(botmod.PRESETS)) add(pr.label, pr.cfg, pr.asset || assetFor(k), "preset");
   for (const m of saved) if (savedOwned(m, uid)) add("Saved: " + m.name, m.tester, (m.tester || {}).coin, "saved");
   const kinds = Object.keys(KINDS).filter((k) => !["learner", "flip", "combo"].includes(k) && !(KINDS[k] && KINDS[k].admin) && DEF[k]), mins = [2, 3, 4, 5, 6, 8, 10, 12];
-  for (const coin of ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"]) for (const k of kinds) {
+  for (const coin of LCOINS) for (const k of kinds) {
     const d = DEF[k], vars = [{}]; if (d.lo !== undefined && d.hi !== undefined) vars.push({ lo: Math.min(d.lo + 10, 90) }, { hi: Math.max(d.hi - 10, 10) }, { lo: Math.min(d.lo + 10, 90), hi: Math.max(d.hi - 10, 10) });
     for (const v of vars) for (const m of mins) add((KINDS[k].label || k) + " " + m + "m", { kinds: [k], minutes: [m], kp: { [k]: { ...d, ...v } }, sides: "both", sizeMode: "pct", pct: 5, maxBet: 250 }, coin, "grid");
+    if (mode === "comm") for (const v of vars) for (const ms of [[6, 5, 4], [10, 8, 6], [5, 4, 3]]) add((KINDS[k].label || k) + " " + ms.join("/") + "m", { kinds: [k], minutes: ms, kp: { [k]: { ...d, ...v } }, sides: "both", sizeMode: "pct", pct: 5, maxBet: 250 }, coin, "grid"); // commodities also try the staggered minute sets a stacked bot uses
   }
-  lswRun = { running: true, done: 0, total: cands.length, startedAt: t0, note: "" };
+  Object.assign(lswRun, { running: true, done: 0, total: cands.length, startedAt: t0, note: "" });
   const run = (smp, cfg, coin, days, endAgo) => { const b = backtest(smp, { ...cfg, coin, days, now: Date.now() - (endAgo || 0) * DAY, amount: 10000, sizeMode: "fixed", fixed: per, tpAbs: 0, flip: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0, skipDay: skipH.size ? (c) => skipH.has(hourET(c * 1000)) : undefined }); const r = { n: b.trades, win: Math.round((b.winRate || 0) * 1000) / 10, usd: Math.round(b.pnl), dd: Math.round((b.maxDrawdown || 0) * 10000) };
     if (days === 365 && !endAgo) { const dl = b.daily || [], mp = new Map(dl.map((x) => [x[0], x[1]])); if (dl.length) { const lo = dl[0][0], hi = dl[dl.length - 1][0], v = []; for (let k = lo; k <= hi; k++) v.push(mp.get(k) || 0); const worst = (w) => { let cur = 0, mn = 0; for (let i = 0; i < v.length; i++) { cur += v[i]; if (i >= w) cur -= v[i - w]; if (i >= w - 1 && cur < mn) mn = cur; } if (v.length < w) mn = Math.min(0, v.reduce((a, c) => a + c, 0)); return Math.round(-mn * 100) / 100; }; r.wd = worst(1); r.ww = worst(7); r.wm = worst(30); } }
     return r; };
@@ -1747,15 +1750,15 @@ async function lswJob(uid) {
     lswRun.done++; if (lswRun.done % 3 === 0) await new Promise((r) => setImmediate(r));
   }
   rows.sort((p, q) => q.score - p.score);
-  lswRes = { at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), tested: lswRun.done, perBet: per, found: rows.length, rows: (() => { const pick = new Set(); const top = (f) => rows.slice().sort(f).slice(0, 30).forEach((r) => pick.add(r)); top((a, b) => b.score - a.score); top((a, b) => b.d365.win - a.d365.win); top((a, b) => b.est30 - a.est30); top((a, b) => a.d365.dd - b.d365.dd); return [...pick].sort((a, b) => b.score - a.score).map((r, i) => ({ id: i, ...r })); })(), note: lswRun.note };
-  try { fs.writeFileSync(LSW_FILE, JSON.stringify(lswRes)); } catch {}
+  lswResM[mode] = { at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), tested: lswRun.done, perBet: per, found: rows.length, rows: (() => { const pick = new Set(); const top = (f) => rows.slice().sort(f).slice(0, 30).forEach((r) => pick.add(r)); top((a, b) => b.score - a.score); top((a, b) => b.d365.win - a.d365.win); top((a, b) => b.est30 - a.est30); top((a, b) => a.d365.dd - b.d365.dd); return [...pick].sort((a, b) => b.score - a.score).map((r, i) => ({ id: i, ...r })); })(), note: lswRun.note };
+  try { fs.writeFileSync(LSW_FILES[mode], JSON.stringify(lswResM[mode])); } catch {}
   lswRun.running = false;
 }
-const lswView = () => ({ run: { running: lswRun.running, done: lswRun.done, total: lswRun.total, startedAt: lswRun.startedAt }, res: lswRes ? { at: lswRes.at, secs: lswRes.secs, tested: lswRes.tested, perBet: lswRes.perBet, found: lswRes.found, note: lswRes.note, rows: lswRes.rows.map((r) => ({ id: r.id, name: r.name, coin: r.coin, src: r.src, est30: r.est30, d365: r.d365, d180: r.d180, d90: r.d90, d30: r.d30, older: r.older.usd })) } : null });
-app.get("/api/admin/live-sweep", users.requireOwner, (req, res) => res.json(lswView()));
-app.post("/api/admin/live-sweep/start", users.requireOwner, (req, res) => { if (lswRun.running) return res.json({ ok: true, already: true }); lswJob(req.uid).catch((e) => { lswRun.running = false; lswRun.note = "Failed: " + String(e.message || e).slice(0, 80); }); res.json({ ok: true }); });
+const lswView = (mode = "crypto") => { const lswRun = lswRunM[mode], lswRes = lswResM[mode]; return { run: { running: lswRun.running, done: lswRun.done, total: lswRun.total, startedAt: lswRun.startedAt }, res: lswRes ? { at: lswRes.at, secs: lswRes.secs, tested: lswRes.tested, perBet: lswRes.perBet, found: lswRes.found, note: lswRes.note, rows: lswRes.rows.map((r) => ({ id: r.id, name: r.name, coin: r.coin, src: r.src, est30: r.est30, d365: r.d365, d180: r.d180, d90: r.d90, d30: r.d30, older: r.older.usd })) } : null }; };
+app.get("/api/admin/live-sweep", users.requireOwner, (req, res) => res.json(lswView(lswMode(req.query.mode))));
+app.post("/api/admin/live-sweep/start", users.requireOwner, (req, res) => { const mode = lswMode((req.body && req.body.mode) || req.query.mode), lswRun = lswRunM[mode]; if (lswRun.running) return res.json({ ok: true, already: true }); lswJob(req.uid, mode).catch((e) => { lswRun.running = false; lswRun.note = "Failed: " + String(e.message || e).slice(0, 80); }); res.json({ ok: true }); });
 app.post("/api/admin/live-sweep/add", users.requireOwner, (req, res) => {
-  const r = lswRes && lswRes.rows.find((x) => x.id === Number(req.body && req.body.id)); if (!r) return res.status(404).json({ error: "Run a sweep first." });
+  const lswRes = lswResM[lswMode(req.body && req.body.mode)], r = lswRes && lswRes.rows.find((x) => x.id === Number(req.body && req.body.id)); if (!r) return res.status(404).json({ error: "Run a sweep first." });
   if (saved.filter((m) => savedOwned(m, req.uid)).length >= 50) return res.status(400).json({ error: "You can keep up to 50 saved bots. Delete one first." });
   const cfg = botmod.cleanCfg(r.cfg, {}), nm = cleanName(r.name.replace(/^Saved: /, "") + " · " + r.coin + " (sweep)") || "Sweep bot", m = { id: "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: nm, tester: { ...r.cfg, coin: r.coin, days: 30, amount: 1000 }, created: Date.now(), uid: req.uid };
   if (!cfg.kinds.length) return res.status(400).json({ error: "That bot has no rules." });
