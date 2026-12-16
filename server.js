@@ -216,7 +216,7 @@ function comboRuleRun(P, by, raw) { // one combo rule over the saved history: re
       let combos = all ? subsets(lg.slice(0, 7), n) : [lg.slice(0, n)];
       combos = combos.map((u) => ({ u, p: u.reduce((a, x) => a * x.px / 100, 1) * 100 })).filter((x) => x.p >= minCombo).sort((a, b) => b.p - a.p).slice(0, all ? maxCombos : 1);
       if (!combos.length) continue;
-      for (const { u, p } of combos) { const c = p * (1 + markup / 100) + 1; if (!(c >= 1 && c < 99)) continue; const cost = c + strat.feeC(c), win = u.every((x) => x.win); bets.push({ close: cl, k, cost, win, usd: win ? bet * (100 - cost) / cost : -bet, legs: u.map((x) => x.c).join("+") }); }
+      for (const { u, p } of combos) { const c = p * (1 + markup / 100) + 1; if (!(c >= 1 && c < 99)) continue; const cost = c + strat.feeC(c), win = u.every((x) => x.win); bets.push({ close: cl, k, cost, win, p, usd: win ? bet * (100 - cost) / cost : -bet, legs: u.map((x) => x.c).join("+") }); }
       break;
     }
   }
@@ -2009,6 +2009,22 @@ const dayTrades = async () => { // read-only: the followed bots replayed over a 
     const near = {}; for (const k of [48, 49, 50, 51, 52]) near[k] = byPx[k] || 0;
     console.log("PAPER50-1 " + JSON.stringify({ bets: all, at50: a50, pct: all ? Math.round(a50 / all * 1000) / 10 : 0, pnlAt50: Math.round(p50 * 100) / 100, pnlAll: Math.round(pAll * 100) / 100, winsAt50: w50, nearBy: near })); rows.sort((a, b) => b.at50 - a.at50).slice(0, 12).forEach((r, i) => console.log("PAPER50-" + (i + 2) + " " + JSON.stringify(r)));
   } catch (e) { console.log("PAPER50 failed " + e.message); } }, 120000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "btcompare-v1.done"); const t = setTimeout(async () => { // one-time, read-only: why is the combo back test far more optimistic than the real combo bets? Places no orders.
+  try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const r2 = (x) => Math.round(x * 100) / 100, byCache = {}, win15 = (ms) => Math.round((ms > 1e12 ? ms / 1000 : ms) / 900) * 900;
+    const agg = (arr, bet) => { const n = arr.length, w = arr.filter((x) => x.win).length, cost = arr.reduce((a, x) => a + x.cost, 0), pnl = arr.reduce((a, x) => a + x.pnl, 0); return n ? { n, win: r2(w / n * 100), avgP: r2(arr.reduce((a, x) => a + x.p, 0) / n), avgCostC: r2(cost / n), roi: r2(pnl / cost * 100) } : { n: 0 }; };
+    const tot = { real: [], btReal: [], bt0: [], bt6: [] };
+    for (const b of cbLoad()) { if (b.mode !== "live" || !b.rule) continue; const R = b.rule, coins = (R.coins || []).filter((c) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(c)); if (coins.length < (R.n || 3)) continue; const ck = coins.join(","), by = byCache[ck] || (byCache[ck] = comboRuleBy(coins));
+      const real = (b.bets || []).filter((x) => x.mode === "live" && x.status === "done" && x.cost > 0 && Number.isFinite(x.pnl) && x.p > 0).map((x) => ({ win: !!x.win, p: x.p, cost: x.cost / Math.max(1, x.contracts || 1) * 100, pnl: x.pnl / Math.max(1, x.contracts || 1) * 100, w: win15(x.closeAt) })); if (!real.length) continue;
+      const lo = Math.min(...real.map((x) => x.w)), base = { n: R.n, kmin: R.kmin, kmax: R.kmax, minLeg: R.minLeg, minCombo: R.minCombo || 0, bet: 1, all: R.mode === "all", maxCombos: R.maxCombos || 5 };
+      const mk = (m) => comboRuleRun({ ...base, markup: m }, by, true).filter((x) => x.close >= lo).map((x) => ({ win: x.win, p: x.p, cost: x.cost, pnl: x.win ? 100 - x.cost : -x.cost, w: x.close }));
+      const bt0 = mk(0), bt6 = mk(6), rw = new Set(real.map((x) => x.w)), btWin = new Set(bt0.map((x) => x.w)), both = real.filter((x) => btWin.has(x.w)), btBoth = bt0.filter((x) => rw.has(x.w));
+      real.forEach((x) => tot.real.push(x)); bt0.forEach((x) => tot.bt0.push(x)); bt6.forEach((x) => tot.bt6.push(x)); btBoth.forEach((x) => tot.btReal.push(x));
+      console.log("BTCMP-BOT " + JSON.stringify({ bot: b.name, real: agg(real), bt_markup0: agg(bt0), bt_markup6: agg(bt6), sameWindows: { real: agg(both), bt0: agg(btBoth) }, onlyReal: real.filter((x) => !btWin.has(x.w)).length, onlyBt: bt0.filter((x) => !rw.has(x.w)).length })); await new Promise((r) => setImmediate(r)); }
+    console.log("BTCMP-ALL " + JSON.stringify({ real: agg(tot.real), bt_markup0: agg(tot.bt0), bt_markup6: agg(tot.bt6), btOnRealWindows: agg(tot.btReal) }));
+    // is the saved history itself calibrated? favourite legs by price bucket and minutes left: how often they really won
+    const cal = {}; for (const c of ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"]) for (const sm of samplesWith(c) || []) for (const k of [2, 4, 6, 10]) { const y = sm.p && sm.p[k]; if (y == null || y === hist.MISSING || y <= 0 || y >= 100) continue; const fav = y >= 50, px = fav ? y : 100 - y; if (px < 70 || px > 99) continue; const bk = k + "m " + (px < 80 ? "70-79" : px < 85 ? "80-84" : px < 90 ? "85-89" : px < 95 ? "90-94" : "95-99"); const a = (cal[bk] ||= { n: 0, w: 0, px: 0 }); a.n++; a.px += px; if (fav ? sm.won : !sm.won) a.w++; }
+    Object.keys(cal).sort().forEach((k) => console.log("BTCMP-CAL " + k + " " + JSON.stringify({ n: cal[k].n, avgPx: r2(cal[k].px / cal[k].n), win: r2(cal[k].w / cal[k].n * 100) })));
+  } catch (e) { console.log("BTCMP failed " + e.message); } }, 120000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "comboaudit-v1.done"); const t = setTimeout(async () => { // one-time, read-only: how have the live combo bots really done, by price paid and chance? Places no orders.
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const r2 = (x) => Math.round(x * 100) / 100, rows = [], all = [];
     const agg = (arr) => { const n = arr.length, w = arr.filter((x) => x.win).length, cost = arr.reduce((a, x) => a + x.cost, 0), pnl = arr.reduce((a, x) => a + x.pnl, 0); return n ? { n, win: r2(w / n * 100), pnl: r2(pnl), roi: cost ? r2(pnl / cost * 100) : 0, avgCostC: r2(cost / n * 100), avgP: r2(arr.reduce((a, x) => a + x.p, 0) / n), avgMarkup: r2(arr.reduce((a, x) => a + x.mk, 0) / n) } : { n: 0 }; };
