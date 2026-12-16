@@ -1737,24 +1737,26 @@ async function lswJob(uid, mode = "crypto") {
   const run = (smp, cfg, coin, days, endAgo) => { const b = backtest(smp, { ...cfg, coin, days, now: Date.now() - (endAgo || 0) * DAY, amount: 10000, sizeMode: "fixed", fixed: per, tpAbs: 0, flip: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0, skipDay: skipH.size ? (c) => skipH.has(hourET(c * 1000)) : undefined }); const r = { n: b.trades, win: Math.round((b.winRate || 0) * 1000) / 10, usd: Math.round(b.pnl), dd: Math.round((b.maxDrawdown || 0) * 10000) };
     if (days === 365 && !endAgo) { const dl = b.daily || [], mp = new Map(dl.map((x) => [x[0], x[1]])); if (dl.length) { const lo = dl[0][0], hi = dl[dl.length - 1][0], v = []; for (let k = lo; k <= hi; k++) v.push(mp.get(k) || 0); const worst = (w) => { let cur = 0, mn = 0; for (let i = 0; i < v.length; i++) { cur += v[i]; if (i >= w) cur -= v[i - w]; if (i >= w - 1 && cur < mn) mn = cur; } if (v.length < w) mn = Math.min(0, v.reduce((a, c) => a + c, 0)); return Math.round(-mn * 100) / 100; }; r.wd = worst(1); r.ww = worst(7); r.wm = worst(30); } }
     return r; };
-  const rows = [], cache = {};
+  const rows = [], cache = {}, diag = {}, near = [];
   for (const x of cands) {
     if (Date.now() - t0 > 14 * 60000) { lswRun.note = "Stopped at the time limit; showing what was found."; break; }
     try {
-      const smp = cache[x.coin] || (cache[x.coin] = samplesWith(x.coin)), a = run(smp, x.cfg, x.coin, 365);
+      const smp = cache[x.coin] || (cache[x.coin] = samplesWith(x.coin)), a = run(smp, x.cfg, x.coin, 365), g = diag[x.coin] || (diag[x.coin] = { samples: smp.length, tried: 0, enough: 0, profit: 0, pass: 0 });
+      g.tried++; if (a.n >= 100) g.enough++; if (a.n >= 100 && a.usd > 0) g.profit++;
       if (a.n >= 100 && a.usd > 0) {
         const b = run(smp, x.cfg, x.coin, 180), c = run(smp, x.cfg, x.coin, 90), d = run(smp, x.cfg, x.coin, 30), old = run(smp, x.cfg, x.coin, 182, 182);
-        if (b.usd > 0 && c.usd > 0 && d.usd > 0 && old.usd > 0 && c.n >= 15) { const est = Math.round((c.usd / 3) * 10) / 10; rows.push({ name: x.name, coin: x.coin, src: x.src, cfg: x.cfg, d365: a, d180: b, d90: c, d30: d, older: old, est30: est, score: Math.round((est / (a.dd + 10)) * 1000) / 1000 }); }
+        if (!(b.usd > 0 && c.usd > 0 && d.usd > 0 && old.usd > 0 && c.n >= 15)) near.push({ name: x.name, coin: x.coin, y: a.usd, n: a.n, fails: [b.usd <= 0 && '6 months', c.usd <= 0 || c.n < 15 ? '3 months' : '', d.usd <= 0 && 'last month', old.usd <= 0 && 'older half'].filter(Boolean) });
+        if (b.usd > 0 && c.usd > 0 && d.usd > 0 && old.usd > 0 && c.n >= 15) { g.pass++; const est = Math.round((c.usd / 3) * 10) / 10; rows.push({ name: x.name, coin: x.coin, src: x.src, cfg: x.cfg, d365: a, d180: b, d90: c, d30: d, older: old, est30: est, score: Math.round((est / (a.dd + 10)) * 1000) / 1000 }); }
       }
     } catch {}
     lswRun.done++; if (lswRun.done % 3 === 0) await new Promise((r) => setImmediate(r));
   }
   rows.sort((p, q) => q.score - p.score);
-  lswResM[mode] = { at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), tested: lswRun.done, perBet: per, found: rows.length, rows: (() => { const pick = new Set(); const top = (f) => rows.slice().sort(f).slice(0, 30).forEach((r) => pick.add(r)); top((a, b) => b.score - a.score); top((a, b) => b.d365.win - a.d365.win); top((a, b) => b.est30 - a.est30); top((a, b) => a.d365.dd - b.d365.dd); return [...pick].sort((a, b) => b.score - a.score).map((r, i) => ({ id: i, ...r })); })(), note: lswRun.note };
+  lswResM[mode] = { at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), tested: lswRun.done, perBet: per, found: rows.length, diag, near: near.sort((p2, q2) => q2.y - p2.y).slice(0, 6), rows: (() => { const pick = new Set(); const top = (f) => rows.slice().sort(f).slice(0, 30).forEach((r) => pick.add(r)); top((a, b) => b.score - a.score); top((a, b) => b.d365.win - a.d365.win); top((a, b) => b.est30 - a.est30); top((a, b) => a.d365.dd - b.d365.dd); return [...pick].sort((a, b) => b.score - a.score).map((r, i) => ({ id: i, ...r })); })(), note: lswRun.note };
   try { fs.writeFileSync(LSW_FILES[mode], JSON.stringify(lswResM[mode])); } catch {}
   lswRun.running = false;
 }
-const lswView = (mode = "crypto") => { const lswRun = lswRunM[mode], lswRes = lswResM[mode]; return { run: { running: lswRun.running, done: lswRun.done, total: lswRun.total, startedAt: lswRun.startedAt }, res: lswRes ? { at: lswRes.at, secs: lswRes.secs, tested: lswRes.tested, perBet: lswRes.perBet, found: lswRes.found, note: lswRes.note, rows: lswRes.rows.map((r) => ({ id: r.id, name: r.name, coin: r.coin, src: r.src, est30: r.est30, d365: r.d365, d180: r.d180, d90: r.d90, d30: r.d30, older: r.older.usd })) } : null }; };
+const lswView = (mode = "crypto") => { const lswRun = lswRunM[mode], lswRes = lswResM[mode]; return { run: { running: lswRun.running, done: lswRun.done, total: lswRun.total, startedAt: lswRun.startedAt }, res: lswRes ? { at: lswRes.at, secs: lswRes.secs, tested: lswRes.tested, perBet: lswRes.perBet, found: lswRes.found, note: lswRes.note, diag: lswRes.diag, near: lswRes.near, rows: lswRes.rows.map((r) => ({ id: r.id, name: r.name, coin: r.coin, src: r.src, est30: r.est30, d365: r.d365, d180: r.d180, d90: r.d90, d30: r.d30, older: r.older.usd })) } : null }; };
 app.get("/api/admin/live-sweep", users.requireOwner, (req, res) => res.json(lswView(lswMode(req.query.mode))));
 app.post("/api/admin/live-sweep/start", users.requireOwner, (req, res) => { const mode = lswMode((req.body && req.body.mode) || req.query.mode), lswRun = lswRunM[mode]; if (lswRun.running) return res.json({ ok: true, already: true }); lswJob(req.uid, mode).catch((e) => { lswRun.running = false; lswRun.note = "Failed: " + String(e.message || e).slice(0, 80); }); res.json({ ok: true }); });
 app.post("/api/admin/live-sweep/add", users.requireOwner, (req, res) => {
