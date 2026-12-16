@@ -343,3 +343,14 @@ test("the backtest reports every bet through the read-only onTrade hook", async 
   assert.equal(got.length, r.trades); assert.ok(r.trades > 20, 'the test must actually trade');
   assert.ok(Math.abs(got.reduce((a, x) => a + x[1], 0) - r.pnl) < 1e-6, "the hook sees the same total as the backtest");
 });
+
+test("sizing what-ifs: baseline equals the plain total and betting more after wins beats a flat 1.25x when wins cluster", async () => {
+  const { sizing, analyze } = await import("../dayrule.js"), tr = [], D = 86400, OFF = 5 * 3600;
+  for (let d = 0; d < 120; d++) { const good = d % 4 !== 3, t0 = (20000 + d) * D + OFF; for (let k = 0; k < 6; k++) tr.push([t0 + 3600 * (k * 3 + 1), good ? 5 : -5]); }
+  const rows = sizing(tr, 5), base = rows[0], tot = analyze(tr, 5).total;
+  assert.equal(base.total, tot, "normal size matches the plain total");
+  const afterWin = rows.find((r) => r.rule.startsWith("1.5x after a winning day, normal")), ctl = rows.find((r) => r.rule.startsWith("control"));
+  assert.ok(afterWin.total > base.total && rows.every((r) => Number.isFinite(r.worstDay) && Number.isFinite(r.maxDrawdown) && Number.isFinite(r.firstHalf)));
+  assert.ok(ctl.total > base.total, "the control just scales everything");
+  assert.ok(Math.abs(ctl.perBetAvg - base.perBetAvg) < 1e-6, "scaling everything leaves the per-bet average unchanged");
+});

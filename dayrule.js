@@ -43,3 +43,26 @@ export function analyze(trades, per = 5) {
   out.worstWeek = r2(Math.min(0, ...(() => { const w = []; for (let i = 0; i + 7 <= dp.length; i += 1) w.push(sum(dp.slice(i, i + 7))); return w.length ? w : [0]; })()));
   return out;
 }
+
+// Sizing what-ifs: bet more when the day is going well, less when it is not. Fixed rules chosen in advance (nothing is fitted), then the year is split in two halves to check they hold in both.
+export function sizing(trades, per = 5) {
+  const days = byDay(trades), U = per;
+  const sim = (name, mult) => {
+    let cum = 0, peak = 0, dd = 0, staked = 0, prev = 0; const dayP = [], half = [0, 0], mid = days.length / 2;
+    days.forEach((d, di) => { let run = 0; for (const [, p] of d.tr) { const m = mult(run, prev), x = p * m; run += x; cum += x; staked += m; half[di < mid ? 0 : 1] += x; if (cum > peak) peak = cum; dd = Math.max(dd, peak - cum); } dayP.push(run); prev = run; });
+    let worstW = 0; for (let i = 0; i + 7 <= dayP.length; i++) worstW = Math.min(worstW, sum(dayP.slice(i, i + 7)));
+    return { rule: name, total: r2(cum), worstDay: r2(Math.min(0, ...dayP)), worstWeek: r2(worstW), maxDrawdown: r2(dd), betsStaked: r2(staked), perBetAvg: r2(cum / Math.max(1, staked)), firstHalf: r2(half[0]), secondHalf: r2(half[1]) };
+  };
+  const rows = [
+    sim("normal size always", () => 1),
+    sim("1.5x when the day is up 2+ bets", (run) => (run >= 2 * U ? 1.5 : 1)),
+    sim("2x when the day is up 2+ bets", (run) => (run >= 2 * U ? 2 : 1)),
+    sim("half size when the day is down 2+ bets", (run) => (run <= -2 * U ? 0.5 : 1)),
+    sim("1.5x up 2+, half down 2+", (run) => (run >= 2 * U ? 1.5 : run <= -2 * U ? 0.5 : 1)),
+    sim("1.5x after a winning day, half after a losing day", (run, prev) => (prev > 0 ? 1.5 : prev < 0 ? 0.5 : 1)),
+    sim("1.5x after a winning day, normal after a losing day", (run, prev) => (prev > 0 ? 1.5 : 1)),
+    sim("both: day-to-day plus within-day (1.5x up / half down)", (run, prev) => { const a = prev > 0 ? 1.5 : prev < 0 ? 0.5 : 1, b = run >= 2 * U ? 1.5 : run <= -2 * U ? 0.5 : 1; return Math.min(2.25, a * b); }),
+    sim("control: 1.25x always (just bigger, no timing)", () => 1.25),
+  ];
+  return rows;
+}
