@@ -320,3 +320,26 @@ test("kill switch and End session act at once even when Kalshi never answers", a
   assert.equal(b.state.endAfter, true);
   assert.ok(Date.now() - t1 < 9000, "End session answers within seconds");
 });
+
+test("day pattern analysis finds a losing start that carries on, and a stop rule that would have helped", async () => {
+  const { analyze, etDay } = await import("../dayrule.js"), tr = [], D = 86400, OFF = 5 * 3600;
+  for (let d = 0; d < 80; d++) { const sg = (d * 7 + (d % 3)) % 5 < 2 ? -1 : 1, t0 = (20000 + d) * D + OFF; tr.push([t0 + 3600, sg * 5], [t0 + 7200, sg * 5], [t0 + 10 * 3600, sg * 5 * 2], [t0 + 14 * 3600, sg * 5 * 2], [t0 + 20 * 3600, sg * 5 * 2]); }
+  assert.equal(etDay((20000) * D + OFF), 20000, "Eastern days start at midnight Eastern");
+  const r = analyze(tr, 5);
+  assert.equal(r.days, 80); assert.equal(r.trades, 400);
+  const s3 = r.start.find((x) => x.hours === 3);
+  assert.ok(s3.r > 0.9 && s3.p < 0.05, "a losing first 3 hours predicts a losing rest of the day");
+  assert.ok(s3.afterLoss.avgRest < 0 && s3.afterWin.avgRest > 0);
+  const stop = r.rules.find((x) => x.rule.startsWith("stop for the day at -2 bets"));
+  assert.ok(stop.vsNoRule > 0 && stop.daysStopped > 0, "stopping after an early loss avoids the later losses");
+  assert.ok(r.next.every((x) => Number.isFinite(x.avgPerBet)) && Number.isFinite(r.nextDay.r));
+  const empty = analyze([], 5); assert.equal(empty.days, 0);
+});
+
+test("the backtest reports every bet through the read-only onTrade hook", async () => {
+  const { backtest } = await import("../backtest.js");
+  const mk = (i) => { const p = new Array(31).fill(255); for (let k = 1; k <= 14; k++) p[k] = 75; return { b: Float32Array.from(new Array(31).fill(100)), p: Uint8Array.from(p), tg: 100, won: i % 2 === 0, close: 1.7e9 + i * 900, cat: "BTC" }; };
+  const smp = Array.from({ length: 120 }, (_, i) => mk(i)), got = []; const r = backtest(smp, { kinds: ["favorite"], minutes: [4], days: 9999, now: (1.7e9 + 120 * 900 + 10) * 1000, sizeMode: "fixed", fixed: 10, onTrade: (t, p) => got.push([t, p]) });
+  assert.equal(got.length, r.trades); assert.ok(r.trades > 50);
+  assert.ok(Math.abs(got.reduce((a, x) => a + x[1], 0) - r.pnl) < 1e-6, "the hook sees the same total as the backtest");
+});

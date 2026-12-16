@@ -1,0 +1,45 @@
+// Read-only analysis: does a losing (or winning) start to the day carry on? Pure functions, no I/O.
+// trades: [[closeSeconds, pnlDollars], ...]. Days are Eastern days (fixed -5h, the same as the app's summaries).
+const D = 86400, OFF = 5 * 3600;
+export const etDay = (t) => Math.floor((t - OFF) / D);
+const sum = (a) => a.reduce((x, y) => x + y, 0), mean = (a) => (a.length ? sum(a) / a.length : 0);
+const r2 = (x) => Math.round(x * 100) / 100;
+export function corr(a, b) {
+  const n = a.length; if (n < 3) return 0; const ma = mean(a), mb = mean(b); let sa = 0, sb = 0, sab = 0;
+  for (let i = 0; i < n; i++) { sa += (a[i] - ma) ** 2; sb += (b[i] - mb) ** 2; sab += (a[i] - ma) * (b[i] - mb); }
+  return sa > 0 && sb > 0 ? sab / Math.sqrt(sa * sb) : 0;
+}
+// Share of random re-pairings (shuffling one list) that look at least as strong as the real one: a small number means it is unlikely to be luck.
+export function permP(a, b, rounds = 2000, seed = 12345) {
+  const real = corr(a, b); let s = seed >>> 0; const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); const c = b.slice(); let hit = 0;
+  for (let r = 0; r < rounds; r++) { for (let i = c.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [c[i], c[j]] = [c[j], c[i]]; } if (Math.abs(corr(a, c)) >= Math.abs(real) - 1e-12) hit++; }
+  return { r: r2(real * 100) / 100, p: Math.round((hit / rounds) * 1000) / 1000 };
+}
+export function byDay(trades) {
+  const m = new Map(); for (const [t, p] of trades.slice().sort((x, y) => x[0] - y[0])) { const k = etDay(t); if (!m.has(k)) m.set(k, []); m.get(k).push([t - (k * D + OFF), p]); }
+  return [...m.entries()].sort((x, y) => x[0] - y[0]).map(([day, tr]) => ({ day, tr }));
+}
+export function analyze(trades, per = 5) {
+  const days = byDay(trades), out = { days: days.length, trades: trades.length, total: r2(sum(trades.map((x) => x[1]))), per };
+  // 1) the first hours of the day against the rest of it
+  out.start = [3, 6, 12].map((h) => {
+    const cp = [], rest = []; for (const d of days) { const a = sum(d.tr.filter((x) => x[0] < h * 3600).map((x) => x[1])), b = sum(d.tr.filter((x) => x[0] >= h * 3600).map((x) => x[1])); if (d.tr.some((x) => x[0] < h * 3600) && d.tr.some((x) => x[0] >= h * 3600)) { cp.push(a); rest.push(b); } }
+    const grp = (f) => { const ix = cp.map((v, i) => i).filter((i) => f(cp[i])), r = ix.map((i) => rest[i]); return { days: r.length, avgRest: r2(mean(r)), restLossShare: r.length ? Math.round((r.filter((x) => x < 0).length / r.length) * 100) : 0 }; };
+    return { hours: h, ...permP(cp, rest), afterLoss: grp((v) => v < 0), afterWin: grp((v) => v > 0) };
+  });
+  // 2) trade by trade: what the next bet does, given how the day has gone so far
+  const bk = [["down more than 4 bets", -Infinity, -4 * per], ["down 2 to 4 bets", -4 * per, -2 * per], ["down 0 to 2 bets", -2 * per, 0], ["up 0 to 2 bets", 0, 2 * per], ["up more than 2 bets", 2 * per, Infinity]].map(([name, lo, hi]) => ({ name, lo, hi, n: 0, pnl: 0, wins: 0 }));
+  for (const d of days) { let run = 0; for (const [, p] of d.tr) { const b = bk.find((x) => run >= x.lo && run < x.hi) || bk[bk.length - 1]; b.n++; b.pnl += p; if (p > 0) b.wins++; run += p; } }
+  out.next = bk.map((b) => ({ when: b.name, bets: b.n, avgPerBet: b.n ? r2(b.pnl / b.n) : 0, winPct: b.n ? Math.round((b.wins / b.n) * 100) : 0 }));
+  // 3) day after day
+  const dp = days.map((d) => sum(d.tr.map((x) => x[1]))), a = dp.slice(0, -1), b = dp.slice(1);
+  const nx = (f) => { const r = b.filter((_, i) => f(a[i], i)); return { days: r.length, avgNext: r2(mean(r)), lossShare: r.length ? Math.round((r.filter((x) => x < 0).length / r.length) * 100) : 0 }; };
+  out.nextDay = { ...permP(a, b), afterLoss: nx((v) => v < 0), afterWin: nx((v) => v > 0), afterTwoLosses: (() => { const r = []; for (let i = 1; i < dp.length - 1; i++) if (dp[i] < 0 && dp[i - 1] < 0) r.push(dp[i + 1]); return { days: r.length, avgNext: r2(mean(r)), lossShare: r.length ? Math.round((r.filter((x) => x < 0).length / r.length) * 100) : 0 }; })() };
+  out.dayShare = { winDays: Math.round((dp.filter((x) => x > 0).length / Math.max(1, dp.length)) * 100), worstDay: r2(Math.min(0, ...dp)), bestDay: r2(Math.max(0, ...dp)) };
+  // 4) what a stop rule would have done to the whole year
+  const worst = (arr) => { let cur = 0, mn = 0; for (const v of arr) { cur += v; if (cur < mn) mn = cur; } return mn; };
+  const rule = (name, f) => { const dd = days.map((d) => { let run = 0, kept = 0, streak = 0; for (const [, p] of d.tr) { if (f(run, streak)) break; run += p; kept++; streak = p < 0 ? streak + 1 : 0; } return { pnl: run, stopped: kept < d.tr.length, skipped: d.tr.length - kept }; }); const tot = sum(dd.map((x) => x.pnl)); return { rule: name, total: r2(tot), vsNoRule: r2(tot - out.total), daysStopped: dd.filter((x) => x.stopped).length, betsSkipped: sum(dd.map((x) => x.skipped)), worstDay: r2(Math.min(0, ...dd.map((x) => x.pnl))) }; };
+  out.rules = [...[2, 4, 6, 10].map((k) => rule(`stop for the day at -${k} bets (-$${k * per})`, (run) => run <= -k * per)), ...[3, 4, 5].map((n) => rule(`stop for the day after ${n} losing bets in a row`, (run, st) => st >= n))];
+  out.worstWeek = r2(Math.min(0, ...(() => { const w = []; for (let i = 0; i + 7 <= dp.length; i += 1) w.push(sum(dp.slice(i, i + 7))); return w.length ? w : [0]; })()));
+  return out;
+}
