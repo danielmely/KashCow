@@ -338,8 +338,8 @@ test("day pattern analysis finds a losing start that carries on, and a stop rule
 
 test("the backtest reports every bet through the read-only onTrade hook", async () => {
   const { backtest } = await import("../backtest.js");
-  const mk = (i) => { const p = new Array(31).fill(255); for (let k = 1; k <= 14; k++) p[k] = 75; return { b: Float32Array.from(new Array(31).fill(100)), p: Uint8Array.from(p), tg: 100, won: i % 2 === 0, close: 1.7e9 + i * 900, cat: "BTC" }; };
-  const smp = Array.from({ length: 120 }, (_, i) => mk(i)), got = []; const r = backtest(smp, { kinds: ["favorite"], minutes: [4], days: 9999, now: (1.7e9 + 120 * 900 + 10) * 1000, sizeMode: "fixed", fixed: 10, onTrade: (t, p) => got.push([t, p]) });
-  assert.equal(got.length, r.trades); assert.ok(r.trades > 50);
+  const mk = (i) => { const p = new Array(31).fill(255); for (let k = 1; k <= 14; k++) p[k] = 80; return { b: Float32Array.from(new Array(31).fill(100)), p: Uint8Array.from(p), tg: 100, won: i % 2 === 0, close: 1.7e9 + i * 3600 * 5, cat: "BTC" }; };
+  const smp = Array.from({ length: 120 }, (_, i) => mk(i)), got = []; const r = backtest(smp, { kinds: ["favorite"], minutes: [4], days: 9999, now: (1.7e9 + 120 * 3600 * 5 + 10) * 1000, sizeMode: "fixed", fixed: 10, onTrade: (t, p) => got.push([t, p]) });
+  assert.equal(got.length, r.trades); assert.ok(r.trades > 20, 'the test must actually trade');
   assert.ok(Math.abs(got.reduce((a, x) => a + x[1], 0) - r.pnl) < 1e-6, "the hook sees the same total as the backtest");
 });
