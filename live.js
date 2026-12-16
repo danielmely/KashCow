@@ -184,7 +184,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
       { const need = count0 * limit + 100; if (!(snap.shard != null && snap.shard + held >= need)) { const fr = await fundCrypto(need, snap.raw); acct = null; if (fr.slow || fr.error) ev("Could not move cash to Kalshi's crypto balance yet" + (fr.error ? ": " + fr.error : "") + ". Trying the order anyway."); } }
       { const gr = guard.check(count0 * limit); if (gr) { if (S.guardNote !== gr) { S.guardNote = gr; ev("Skipped: " + gr + "."); } return { skipped: "platform protection" }; } S.guardNote = null; } // platform-wide safety rails (total exposure cap, Kalshi error pause)
       let count = count0; // depth + fresh price check: one quick look at the market right before ordering
-      if (S.depthCap !== false) {
+      if (S.depthCap !== false || Math.round(e.ask) === 50) { // a flat 50¢ is often the feed's stand-in for "no quote", so it is always checked against the live market first, whatever the setting
         try {
           const mk0 = ((await Promise.race([api.get("/markets/" + encodeURIComponent(e.ticker)), new Promise((_, rj) => setTimeout(() => rj(new Error("slow")), 900))])) || {}).market || {};
           const fa = cn(e.side === "yes" ? mk0.yes_ask_dollars : mk0.no_ask_dollars), fs = Number(e.side === "yes" ? (mk0.yes_ask_size_fp ?? mk0.yes_ask_size) : (mk0.no_ask_size_fp ?? mk0.no_ask_size));

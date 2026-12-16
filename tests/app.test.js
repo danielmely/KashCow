@@ -386,3 +386,18 @@ test("price toggles what-if: skip-above-X and skip-losing-ranges are replayed fr
   assert.equal(c95.skipped, 60); assert.ok(c95.change > 0, "skipping the losing high-price bets helps here");
   assert.ok(r.needEdge.skipped > 0 && r.needEdge.kept + r.needEdge.skipped === 120);
 });
+
+test("a flat 50-cent price is checked against the live market before ordering, even with the size cap setting off", async () => {
+  const { createLive, loadLive } = await import("../live.js");
+  const orders = []; let ask = "0.80";
+  const api = { get: async (p) => (p.startsWith("/portfolio/balance") ? { balance: 100000 } : p.startsWith("/portfolio/positions") || p.includes("settlement_status=all") ? { market_positions: [] } : p.startsWith("/markets/") ? { market: { yes_ask_dollars: ask, yes_ask_size_fp: "500", no_ask_dollars: "0.30", no_ask_size_fp: "500" } } : {}), post: async (p, b) => { if (b && b.count) orders.push(b); return { fill_count: Number(b.count) || 0, remaining_count: 0, average_fill_price: 0.5, order_id: "o" + orders.length }; }, del: async () => ({}) };
+  const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live-50.json")); st.armed = true; st.botIds = ["b1"]; st.perBetCap = 10; st.maxOpen = 500; st.depthCap = false;
+  const live = createLive({ api, getKeySet: () => true, state: st, persist: () => {} });
+  await live.view();
+  const r1 = await live.onEntry("b1", { ticker: "KXBTC15M-STANDIN", side: "yes", ask: 50, tier: 1, close: Date.now() + 600000 });
+  assert.ok(r1 && r1.skipped, "no order when the real ask (80c) is far above the stand-in 50c: " + JSON.stringify(r1)); assert.equal(orders.length, 0);
+  ask = "0.50"; const r2 = await live.onEntry("b1", { ticker: "KXBTC15M-REAL50", side: "yes", ask: 50, tier: 1, close: Date.now() + 600000 });
+  assert.ok(orders.length >= 1, "a real 50c market still gets its bet: " + JSON.stringify(r2));
+  ask = "0.80"; const r3 = await live.onEntry("b1", { ticker: "KXBTC15M-SEVENTY", side: "yes", ask: 80, tier: 1, close: Date.now() + 600000 });
+  assert.ok(orders.length >= 2, "other prices are unchanged with the setting off: " + JSON.stringify(r3));
+});
