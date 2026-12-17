@@ -110,3 +110,12 @@ export function shadowSummary(list, feeC) {
   const out = {}; for (const [k, a] of Object.entries(by)) out[k] = { n: a.n, win: r2(a.w / a.n * 100), avgP: r2(a.p / a.n), withAsk: a.k, roiAtAsk: a.cost ? r2(a.pnl / a.cost * 100) : null, pnlPerDollar: a.k ? r2(a.pnl / a.k) : null };
   return { settled: done.length, waiting: list.filter((x) => !x.done).length, by: out };
 }
+
+// Should a live combo bot be flagged for pausing? Needs real bets AND a weak recent back test, so one bad week alone does not trip it.
+// roi values are percents; bt30 = back test return over the last 30 days (needs 20+ bets); real = this bot's real money bets.
+export function pauseFlag({ realBets, realRoi, bt30, bt30n }) {
+  const r30 = bt30 != null && bt30n >= 20 ? bt30 : null;
+  if (realBets >= 25 && realRoi != null && realRoi <= -5) return "Real bets have lost " + Math.abs(Math.round(realRoi * 10) / 10) + "% over " + realBets + " bets.";
+  if (realBets >= 20 && realRoi != null && realRoi < 0 && r30 != null && r30 < 0) return "Losing in real bets (" + (Math.round(realRoi * 10) / 10) + "% over " + realBets + ") and in the last 30 days of the back test (" + (Math.round(r30 * 10) / 10) + "%).";
+  return null;
+}

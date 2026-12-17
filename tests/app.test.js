@@ -434,3 +434,12 @@ test("bot grade: a return under +1% does not pass, and a live win rate far under
   const lag = gradeBot({ haircut: 0, roi365: 6, roi30: 2, roi90: 3, bets365: 400, bets90: 120, legs: 3, avgChance: 90, minsLeft: 4, liveN: 50, liveWin: 84, btWin: 95 }); assert.equal(lag.checks.find((x) => x.id === "live").ok, false); assert.equal(lag.letter, "C");
   const few = gradeBot({ haircut: 0, roi365: 6, roi30: 2, roi90: 3, bets365: 400, bets90: 120, legs: 3, avgChance: 90, minsLeft: 4, liveN: 10, liveWin: 50, btWin: 95 }); assert.equal(few.checks.find((x) => x.id === "live").ok, null);
 });
+
+test("pause flag needs real losses plus a weak recent back test", async () => {
+  const { pauseFlag } = await import("../dayrule.js");
+  assert.ok(pauseFlag({ realBets: 30, realRoi: -8, bt30: 2, bt30n: 100 })); // clear real losses alone
+  assert.ok(pauseFlag({ realBets: 25, realRoi: -1, bt30: -0.7, bt30n: 80 })); // small real loss and a losing recent back test
+  assert.equal(pauseFlag({ realBets: 10, realRoi: -20, bt30: -2, bt30n: 80 }), null); // too few real bets
+  assert.equal(pauseFlag({ realBets: 202, realRoi: 0.7, bt30: -0.6, bt30n: 150 }), null); // real money is fine
+  assert.equal(pauseFlag({ realBets: 30, realRoi: -1, bt30: 3, bt30n: 100 }), null); // back test is fine
+});
