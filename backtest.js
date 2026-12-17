@@ -196,7 +196,7 @@ export function backtest(samples, opts = {}) {
       if (n < 1) continue; // stake smaller than one contract
       if (o.slUsd > 0 && ctx) { const slc = Math.max(1, Math.round(o.slUsd * 100 / n)), r2 = settle(s, ctx.k, ctx.side, ctx.tp, o.sl > 0 ? Math.min(o.sl, slc) : slc, o.slip, o.tpAbs, ctx.rsi, o.flip, o.xslip, o.xg, o.xgap, o.tpPct, 0); if (r2) r = r2; } // dollar stop: sell once this bet has lost this many dollars in total
       const pnl = n * r.pnl / 100, used = n * unit;
-      if (opts.onTrade) opts.onTrade(s.close, pnl, r.cost); // read-only hook for analysis
+      if (opts.onTrade) opts.onTrade(s.close, pnl, r.cost, ctx && ctx.k, ctx && ctx.side); // read-only hook for analysis
       bal += pnl; trades++; entrySum += r.cost; staked += used; if (r.win) { wins++; winPnl += pnl; }
       st.n++; if (r.win) { st.w++; st.streak = 0; } else st.streak++;
       const e = per[kd]; e.trades++; e.pnl += pnl; e.staked += used; if (r.win) e.wins++;
