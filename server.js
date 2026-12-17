@@ -2014,6 +2014,21 @@ const dayTrades = async () => { // read-only: the followed bots replayed over a 
     const near = {}; for (const k of [48, 49, 50, 51, 52]) near[k] = byPx[k] || 0;
     console.log("PAPER50-1 " + JSON.stringify({ bets: all, at50: a50, pct: all ? Math.round(a50 / all * 1000) / 10 : 0, pnlAt50: Math.round(p50 * 100) / 100, pnlAll: Math.round(pAll * 100) / 100, winsAt50: w50, nearBy: near })); rows.sort((a, b) => b.at50 - a.at50).slice(0, 12).forEach((r, i) => console.log("PAPER50-" + (i + 2) + " " + JSON.stringify(r)));
   } catch (e) { console.log("PAPER50 failed " + e.message); } }, 120000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "botgap-v1.done"); const t = setTimeout(async () => { // one-time, read-only: why do the live results of the saved XRP 5% Stack (Guarded) bot differ from its back test? Places no orders.
+  try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const r1 = (x) => Math.round(x * 10) / 10, et = (ms) => new Date(ms - 5 * 3600000).toISOString().slice(0, 10);
+    const agg = (a) => { const n = a.length, w = a.filter((x) => x.pnl > 0).length; return n ? { n, win: r1(w / n * 100), avgEntry: r1(a.reduce((q, x) => q + (x.entry || 0), 0) / n), pnl: Math.round(a.reduce((q, x) => q + x.pnl, 0) * 100) / 100 } : { n: 0 }; };
+    for (const m of saved.filter((x) => /5% Stack \(Guarded\)/.test(x.name || "") && x.tester && /XRP/.test(x.tester.coin || x.name))) {
+      const tr = readTrades(m.id); console.log("BOTGAP-LIVE " + JSON.stringify({ id: m.id, name: m.name, uid: m.uid ? "u" : "owner", test: m.test, live: agg(tr), first: tr.length ? et(tr[0].t) : null, last: tr.length ? et(tr[tr.length - 1].t) : null }));
+      const by = (f) => { const o = {}; for (const x of tr) (o[f(x)] ||= []).push(x); return Object.fromEntries(Object.entries(o).sort().map(([k, v]) => [k, agg(v)])); };
+      console.log("BOTGAP-BYPART " + JSON.stringify(by((x) => "part" + x.part + "/min" + x.minute)));
+      console.log("BOTGAP-BYPX " + JSON.stringify(by((x) => x.entry < 85 ? "<85" : x.entry < 90 ? "85-89" : x.entry < 95 ? "90-94" : "95+")));
+      console.log("BOTGAP-BYDAY " + JSON.stringify(by((x) => et(x.t))));
+      console.log("BOTGAP-LOSSES " + JSON.stringify(tr.filter((x) => x.pnl <= 0).slice(-12).map((x) => ({ d: new Date(x.t - 5 * 3600000).toISOString().slice(5, 16), part: x.part, min: x.minute, entry: Math.round(x.entry), side: x.side, res: x.result, reason: x.reason }))));
+      const coin = hist.coinOk(m.tester.coin) ? m.tester.coin : "XRP";
+      for (const d of [7, 14, 30, 90, 365]) { const got = []; const r = backtest(samplesWith(coin), { ...m.tester, days: d, onTrade: (cl, pnl, cost) => got.push({ pnl, entry: 0, cost }) }); const w = got.filter((x) => x.pnl > 0).length; console.log("BOTGAP-BT " + d + "d " + JSON.stringify({ n: got.length, win: got.length ? r1(w / got.length * 100) : 0, ret: r1((r.ret || 0) * 100), drop: r1((r.maxDrawdown || 0) * 100), span: Math.round(r.coverage.spanDays), markets: r.coverage.markets })); await new Promise((q) => setImmediate(q)); }
+      console.log("BOTGAP-CFG " + JSON.stringify(m.tester));
+    }
+  } catch (e) { console.log("BOTGAP failed " + e.message); } }, 120000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "btcompare-v1.done"); const t = setTimeout(async () => { // one-time, read-only: why is the combo back test far more optimistic than the real combo bets? Places no orders.
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const r2 = (x) => Math.round(x * 100) / 100, byCache = {}, win15 = (ms) => Math.round((ms > 1e12 ? ms / 1000 : ms) / 900) * 900;
     const agg = (arr, bet) => { const n = arr.length, w = arr.filter((x) => x.win).length, cost = arr.reduce((a, x) => a + x.cost, 0), pnl = arr.reduce((a, x) => a + x.pnl, 0); return n ? { n, win: r2(w / n * 100), avgP: r2(arr.reduce((a, x) => a + x.p, 0) / n), avgCostC: r2(cost / n), roi: r2(pnl / cost * 100) } : { n: 0 }; };
