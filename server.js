@@ -1376,6 +1376,35 @@ app.post("/api/admin/xs/search/stop", users.requireOwner, wrap(async (_req, res)
 app.get("/api/admin/xs/search/status", users.requireOwner, wrap(async (_req, res) => res.json(xsView())));
 try { xsJob = JSON.parse(fs.readFileSync(XS_JOB_FILE(), "utf8")); } catch {}
 { const t = setTimeout(() => { if (xsJob && xsJob.status === "running") xsSearchLoop(); }, 90000); if (t.unref) t.unref(); } // a restart picks the search back up where it stopped
+{ const flag = path.join(process.env.DATA_DIR || "./data", "limitsweep-v1.done"); const t = setTimeout(async () => { // one-time, read-only: full sweep of resting-limit-order rules, picked on the older 200 days and proven on the newest 100. Places no orders.
+  try {
+    if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const t0 = Date.now();
+    const ctx = { S: {}, btcBy: new Map() }; for (const c of XS_COINS) ctx.S[c] = samplesWith(c) || [];
+    const G = { e1: [6, 8, 10, 12, 14], e2: [1, 2, 4, 6, 8], side: ["yes", "no", "fav", "both"], band: [[2, 98], [15, 85], [25, 75], [35, 65], [40, 60]], off: [0, 1, 2, 3, 5], thru: [0, 1, 2], gap: [0, 4, 8] };
+    const keys = Object.keys(G), radix = keys.map((k) => G[k].length), N = radix.reduce((a, b) => a * b, 1), good = [];
+    let tested = 0, olderPos = 0, bothPos = 0, skipped = 0, lastLog = Date.now();
+    const mk = (i, mfee, coins) => { const q = { mfee, bet: 10, coins: coins || XS_COINS.join(",") }; for (let a = 0; a < keys.length; a++) { const v = G[keys[a]][i % radix[a]]; i = Math.floor(i / radix[a]); if (keys[a] === "band") { q.pmin = v[0]; q.pmax = v[1]; } else q[keys[a]] = v; } return q; };
+    const pick = (r) => { const y = r.wins[3]; return { bets: y.bets, fill: y.fillPct, win: y.win, roi: y.roi, usd: y.usd, older: r.olderHalfRoi, newer: r.newerHalfRoi, olderN: r.olderN, newerN: r.newerN, d30: r.wins[0].roi, d90: r.wins[1].roi }; };
+    for (let i = 0; i < N; i++) {
+      const q = mk(i, 25); if (+q.e2 >= +q.e1) { skipped++; continue; }
+      const p = pick(xsRun(q, "limit", ctx)); tested++;
+      if (p.bets >= 300 && p.olderN >= 100 && p.newerN >= 100 && p.older != null && p.newer != null) { if (p.older > 0) { olderPos++; if (p.newer > 0) bothPos++; } good.push({ i, q: Object.fromEntries(keys.map((k) => [k, k === "band" ? q.pmin + "-" + q.pmax : q[k]])), ...p }); }
+      if (tested % 20 === 0) await new Promise((r) => setTimeout(r, 40));
+      if (Date.now() - lastLog > 120000) { lastLog = Date.now(); console.log("LIMITSWEEP progress " + tested + "/" + (N - skipped)); }
+    }
+    const byOlder = good.slice().sort((a, b) => b.older - a.older), byMin = good.slice().sort((a, b) => Math.min(b.older, b.newer) - Math.min(a.older, a.newer));
+    console.log("LIMITSWEEP-SUMMARY " + JSON.stringify({ tested, qualified: good.length, olderPos, bothPos, expectedBothByChance: Math.round(olderPos / 2), avgRoi: Math.round(good.reduce((s, x) => s + x.roi, 0) / Math.max(1, good.length) * 100) / 100, avgNewer: Math.round(good.reduce((s, x) => s + x.newer, 0) / Math.max(1, good.length) * 100) / 100, secs: Math.round((Date.now() - t0) / 1000) }));
+    for (const x of byOlder.slice(0, 12)) console.log("LIMITSWEEP-TOP-OLDER " + JSON.stringify(x));
+    for (const x of byMin.slice(0, 12)) console.log("LIMITSWEEP-TOP-BOTH " + JSON.stringify(x));
+    // the best 8 by weakest half, re-run with the worst-case maker fee (full taker fee) and per coin
+    for (const x of byMin.slice(0, 8)) {
+      const r100 = pick(xsRun(mk(x.i, 100), "limit", ctx)), perCoin = {};
+      for (const c of XS_COINS) { const r = xsRun(mk(x.i, 25, c), "limit", ctx), y = r.wins[3]; perCoin[c] = { bets: y.bets, roi: y.roi, older: r.olderHalfRoi, newer: r.newerHalfRoi }; }
+      console.log("LIMITSWEEP-CHECK " + JSON.stringify({ q: x.q, fee25: { older: x.older, newer: x.newer, roi: x.roi }, fee100: { older: r100.older, newer: r100.newer, roi: r100.roi }, perCoin }));
+    }
+    console.log("LIMITSWEEP done");
+  } catch (e) { console.log("LIMITSWEEP failed " + e.message); }
+}, 150000); if (t.unref) t.unref(); }
 // Cross-market gap: the 15-minute market against the hourly price ladder that closes at the same moment.
 const XM_SERIES = [["BTC", "KXBTC15M", "KXBTC"], ["ETH", "KXETH15M", "KXETH"]];
 const xmD = (v) => { const x = Number(v); return Number.isFinite(x) ? x * 100 : null; };
