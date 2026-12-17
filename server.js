@@ -515,7 +515,7 @@ function readTradesRaw(id) {
   for (const x of (bots[id] && bots[id].state.trades) || []) add(x); // trades from before the archive existed
   return out.sort((a, b) => a.t - b.t);
 }
-process.on("SIGTERM", () => { for (const id of Object.keys(bots)) { try { botmod.flushState(bots[id].state, id); } catch {} } process.exit(0); }); // a deploy restarts the app: save every bot first so settled bets are never settled twice
+process.on("SIGTERM", () => { for (const id of Object.keys(bots)) { try { botmod.flushState(bots[id].state, id); } catch {} } try { if (typeof lbSave === "function" && lbots) lbSave(); } catch {} process.exit(0); }); // a deploy restarts the app: save every bot first so settled bets are never settled twice
 const NEWS_FILE = () => path.join(process.env.DATA_DIR || "./data", "newsblock.json");
 let newsGlobal = (() => { try { const j = JSON.parse(fs.readFileSync(NEWS_FILE(), "utf8")); return { on: !!j.on, scope: j.scope === "all" ? "all" : "us" }; } catch { return { on: false, scope: "us" }; } })();
 const ppMeta = {}; // private paper copies of the preset bots: id -> preset key
@@ -856,6 +856,7 @@ function botStepNow() {
     }
     const mkts = { BTC: live.ts && now - live.ts < 15000 ? currentBtcMarket(now) : null, ...Object.fromEntries(ALT.map((a) => [a, currentCoinMarket(a, now)])) };
     for (const c of lives.values()) { try { if (c.state.armed && c.state.flipGuard) c.flipCheck(mkts, now); } catch {} } // account-wide flip guard on real bets
+    try { lbStep(now, mkts); } catch {} // Live Limit Bots (paper forward test)
     for (const id of botIds()) {
       const mkt = mkts[assetFor(id)];
       const b = bots[id], sig = () => b.state.trades.length + b.state.lots.length + b.state.log.length + b.state.cash + (b.state.realized || 0) + (b.state.trades[0] ? b.state.trades[0].t : 0), before = sig(); // a lost bet changes none of the counts or the cash, so it needs its own signs or it is never saved and settles again after a restart
@@ -1165,6 +1166,84 @@ const cbClean = (r) => { const num = (v, d, lo, hi) => Math.max(lo, Math.min(hi,
     for (const m of modules) { const L = rows.filter((r) => r.key.split("|")[0] === m), good = L.filter((r) => r.roi > 0 && r.first > 0 && r.second > 0 && r.z > 2), top = [...L].sort((a, b) => b.z - a.z).slice(0, 8); console.log("EDGE-" + m + "-SUMMARY " + JSON.stringify({ cells: L.length, positiveBothHalvesZ2: good.length, avgRoi: L.length ? r1(L.reduce((q, r) => q + r.roi, 0) / L.length) : null })); console.log("EDGE-" + m + "-TOP " + JSON.stringify(top)); console.log("EDGE-" + m + "-BOTHHALVES " + JSON.stringify(good.sort((a, b) => b.z - a.z).slice(0, 10))); }
     const byCoin = {}; for (const [key, a] of A) if (key.startsWith("E1all|") && key.includes("|k3|") ) for (const [c, v] of Object.entries(a.by)) { const o = byCoin[c] || (byCoin[c] = { n: 0, s: 0, c: 0 }); o.n += v.n; o.s += v.s; o.c += v.c; } console.log("EDGE-COINS-K3 " + JSON.stringify(Object.fromEntries(Object.entries(byCoin).map(([c, v]) => [c, { n: v.n, roiAllPrices: r1(v.s / v.c * 100) }]))));
   } catch (e) { console.log("EDGE failed " + e.message); } }, 1800000); if (t.unref) t.unref(); }
+// ---- Live Limit Bots (admin): bots that rest a buy order BELOW the current price and only pay if the price comes down to it (maker orders, lower fee, no crossing the spread). Paper forward test on the real live quotes; the same rule can be back tested. ----
+const LBOT_FILE = () => path.join(process.env.DATA_DIR || "./data", "limit-bots.json");
+let lbots = null; const lbLoad = () => { if (!lbots) { try { lbots = JSON.parse(fs.readFileSync(LBOT_FILE(), "utf8")); } catch { lbots = []; } } return lbots; };
+const lbWantResult = (o, now) => { if (!(now > o.close + 3000) || botResults[o.ticker] || now - (botAsked[o.ticker] || 0) < 5000) return; botAsked[o.ticker] = now; getJson(BASE + "/markets/" + encodeURIComponent(o.ticker)).then((j) => { const r = j.market && j.market.result; if (r === "yes" || r === "no") botResults[o.ticker] = r; }).catch(() => {}); }; // ask Kalshi who won for markets a limit order was filled in
+let lbDirty = false; const lbSave = () => { lbDirty = false; try { fs.writeFileSync(LBOT_FILE(), JSON.stringify(lbots || [])); } catch {} };
+const lbClean = (r = {}) => { let e1 = Math.round(xsNum(r.e1, 12, 2, 14)), e2 = Math.round(xsNum(r.e2, 8, 1, 13)); if (e2 >= e1) e2 = Math.max(1, e1 - 1); return { coins: (Array.isArray(r.coins) ? r.coins : []).filter((c) => XS_COINS.includes(c)), side: ["yes", "no", "fav", "both"].includes(r.side) ? r.side : "both", e1, e2, pmin: xsNum(r.pmin, 35, 2, 98), pmax: xsNum(r.pmax, 65, 3, 99), off: xsNum(r.off, 2, 0, 20), thru: xsNum(r.thru, 1, 0, 10), gap: xsNum(r.gap, 0, 0, 50), minz: xsNum(r.minz, 0, 0, 5), mfee: xsNum(r.mfee, 25, 0, 100), bet: xsNum(r.bet, 10, 1, 1000) }; };
+function lbStep(now, mkts) {
+  const L = lbLoad(); let chg = false;
+  for (const b of L) {
+    if (b.on) for (const coin of b.rule.coins) {
+      const m = mkts[coin]; if (!m || !m.ticker || !(m.close > now) || botmod.noQuote(m) || m.yesAsk == null || m.noAsk == null) continue; const R = b.rule, left = (m.close - now) / 60000;
+      for (const o of b.orders) if (o.ticker === m.ticker && o.status === "open") { const a = o.side === "yes" ? m.yesAsk : m.noAsk; if (a < o.minAsk) { o.minAsk = a; chg = true; } if (left <= R.e2) { o.status = "cancelled"; chg = true; } else if (a <= o.lim - R.thru) { o.status = "filled"; o.fillT = now; o.fillMin = Math.round(left * 10) / 10; chg = true; } }
+      if (left > R.e1 || left <= R.e2 || left < R.e1 - 1.5) continue;
+      for (const side of ["yes", "no"]) {
+        if (R.side === "yes" || R.side === "no") { if (side !== R.side) continue; } else if (R.side === "fav") { if ((side === "yes") !== (m.yesAsk >= m.noAsk)) continue; }
+        if (b.orders.some((o) => o.ticker === m.ticker && o.side === side)) continue; const ask = side === "yes" ? m.yesAsk : m.noAsk; if (ask < R.pmin || ask > R.pmax) continue; const lim = ask - R.off; if (lim < 1) continue;
+        if (R.gap > 0 || R.minz > 0) { const cx = strat.ctxOf(m.spot, m.target, m.vol, left); if (!cx) continue; const fairS = side === "yes" ? cx.fair : 100 - cx.fair, dz = side === "yes" ? cx.d : -cx.d; if (fairS - lim < R.gap || dz < R.minz) continue; }
+        b.orders.unshift({ id: now + side, t: now, ticker: m.ticker, coin, side, lim, askAtPost: ask, minAsk: ask, close: m.close, status: b.mode === "live" ? "posting" : "open", live: b.mode === "live" || undefined }); chg = true; if (b.orders.length > 500) b.orders.length = 500;
+      }
+    }
+    for (const o of b.orders) { // expire and settle
+      if (o.status === "open" && now > o.close) { o.status = "cancelled"; chg = true; }
+      if (o.status === "filled" && o.pnl === undefined) lbWantResult(o, now);
+      if (!o.live && o.status === "filled" && o.pnl === undefined && now > o.close + 3000 && botResults[o.ticker]) { const R = b.rule, cost = o.lim + strat.feeC(o.lim) * (R.mfee / 100), n = Math.max(1, Math.floor(R.bet * 100 / cost)), win = botResults[o.ticker] === o.side; o.win = win; o.cost = Math.round(cost * 100) / 100; o.n = n; o.stake = Math.round(n * cost) / 100; o.pnl = Math.round(n * ((win ? 100 : 0) - cost)) / 100; o.status = "settled"; chg = true; }
+    }
+  }
+  if (chg) lbDirty = true;
+}
+setInterval(() => { if (lbDirty) lbSave(); }, 10000).unref();
+const lbPend = (o) => o.status === "open" || o.status === "posting" || o.status === "resting"; const lbStats = (b) => { const O = b.orders.filter((o) => o.status !== "skipped" && o.status !== "rejected"), filled = O.filter((o) => o.status === "filled" || o.status === "settled"), st = O.filter((o) => o.status === "settled"), ex = O.filter((o) => o.status === "cancelled" || o.status === "expired"), pnl = st.reduce((q, o) => q + o.pnl, 0), staked = st.reduce((q, o) => q + (o.stake || 0), 0), w = st.filter((o) => o.win).length, done = O.filter((o) => !lbPend(o)).length; return { posted: O.length, rejected: b.orders.filter((o) => o.status === "rejected").length, skipped: b.orders.filter((o) => o.status === "skipped").length, filled: filled.length, expired: ex.length, touched: ex.filter((o) => o.minAsk <= o.lim).length, fillPct: done > 0 ? Math.round(filled.length / done * 1000) / 10 : null, settled: st.length, win: st.length ? Math.round(w / st.length * 1000) / 10 : null, pnl: Math.round(pnl * 100) / 100, roi: staked ? Math.round(pnl / staked * 1000) / 10 : null }; };
+const LBRISK_FILE = () => path.join(process.env.DATA_DIR || "./data", "limit-risk.json");
+const lbRisk = () => { let r = {}; try { r = JSON.parse(fs.readFileSync(LBRISK_FILE(), "utf8")); } catch {} return { perBetCap: xsNum(r.perBetCap, 5, 1, 1000), maxOpen: xsNum(r.maxOpen, 25, 1, 100000), dailyLoss: xsNum(r.dailyLoss, 20, 1, 100000) }; };
+const lbDay = (ms) => new Date(ms - 5 * 3600000).toISOString().slice(0, 10);
+function lbLiveToday(L, now) { const td = lbDay(now); let pnl = 0, open = 0; for (const b of L) if (b.mode === "live") for (const o of b.orders) { if (o.live && o.status === "settled" && lbDay(o.close) === td) pnl += o.pnl; if (o.live && (o.status === "resting" || o.status === "filled")) open += (o.filledN || o.n || 0) * (o.avg || o.lim) / 100; } return { pnl, open }; }
+let lbLiveBusy = false, lbPollAt = {};
+async function lbLiveTick(now = Date.now(), sendFor = comboSend, results = botResults) {
+  if (lbLiveBusy) return; lbLiveBusy = true; let chg = false;
+  try {
+    const L = lbLoad(), rk = lbRisk();
+    for (const b of L) { if (b.mode !== "live") continue; let send; try { send = sendFor(b.uid); } catch { continue; } const R = b.rule;
+      for (const o of b.orders) { if (!o.live) continue;
+        const expMs = o.close - R.e2 * 60000;
+        if (o.status === "posting") {
+          const lt = lbLiveToday(L, now), cost = o.lim + strat.feeC(o.lim) * (R.mfee / 100), stake = Math.min(R.bet, rk.perBetCap), n = Math.max(1, Math.floor(stake * 100 / cost));
+          const skip = (why) => { o.status = "skipped"; o.why = why; chg = true; };
+          if (!b.on) { skip("off"); continue; } if (lt.pnl <= -rk.dailyLoss) { skip("dailyLossLimit"); continue; } if (lt.open + n * o.lim / 100 > rk.maxOpen) { skip("maxOpen"); continue; } if (expMs < now + 8000) { skip("tooLate"); continue; }
+          const price = o.side === "yes" ? o.lim : 100 - o.lim, body = { ticker: o.ticker, client_order_id: ("kc_lim_" + o.ticker + "_" + o.side).slice(0, 64), side: o.side === "yes" ? "bid" : "ask", count: String(n), price: (price / 100).toFixed(2), time_in_force: "good_till_canceled", expiration_time: Math.floor(expMs / 1000), post_only: true, self_trade_prevention_type: "taker_at_cross" };
+          o.status = "resting"; o.n = n; chg = true; // mark first so a slow reply is never posted twice
+          try { const r = (await send("POST", "/portfolio/events/orders", body)) || {}; o.orderId = r.order_id; o.postedAt = now; o.filledN = Number(r.fill_count) || 0; console.log("LIMIT-BOT posted " + JSON.stringify({ bot: b.name, ticker: o.ticker, side: o.side, lim: o.lim, n })); }
+          catch (e) { o.status = "rejected"; o.why = String(e.message || e).slice(0, 120); console.log("LIMIT-BOT rejected " + o.why); }
+        } else if (o.status === "resting" && !o.orderId) { if (now > expMs + 15000) { o.status = "rejected"; o.why = "no reply from Kalshi (check the account)"; chg = true; }
+        } else if (o.status === "resting" && o.orderId) {
+          if (now - (lbPollAt[o.orderId] || 0) < 6000 && now < expMs + 3000) continue; lbPollAt[o.orderId] = now;
+          try { const j = (await send("GET", "/portfolio/fills?ticker=" + encodeURIComponent(o.ticker) + "&order_id=" + encodeURIComponent(o.orderId) + "&limit=100")) || {}, fl = j.fills || []; let cnt = 0, val = 0, fee = 0; for (const f of fl) { const c = Number(f.count_fp ?? f.count) || 0, px = Number(o.side === "yes" ? f.yes_price_dollars : f.no_price_dollars) * 100; if (c > 0 && Number.isFinite(px)) { cnt += c; val += c * px; } fee += Number(f.fee_cost) || 0; }
+            if (cnt !== (o.filledN || 0)) chg = true; o.filledN = cnt; o.avg = cnt ? val / cnt : undefined; o.fees = fee; if (cnt >= o.n) o.status = "filled"; }
+          catch (e) { o.pollErr = String(e.message || e).slice(0, 80); }
+          if (o.status === "resting" && now > expMs + 15000) { try { await send("DELETE", "/portfolio/events/orders/" + encodeURIComponent(o.orderId) + "?market_ticker=" + encodeURIComponent(o.ticker)); } catch {} o.status = (o.filledN || 0) > 0 ? "filled" : "expired"; chg = true; }
+          else if (o.status === "resting" && now > expMs + 3000 && (o.filledN || 0) === 0 && !o.pollErr) { o.status = "expired"; chg = true; }
+          else if (o.status === "resting" && now > expMs + 3000 && (o.filledN || 0) > 0) { o.status = "filled"; chg = true; }
+        }
+        if (o.status === "filled" && o.pnl === undefined && results === botResults) lbWantResult(o, now);
+        if (o.status === "filled" && o.pnl === undefined && now > o.close + 3000 && results[o.ticker] && o.filledN > 0) { const win = results[o.ticker] === o.side, avg = o.avg != null ? o.avg : o.lim, stake = o.filledN * avg / 100 + (o.fees || 0); o.win = win; o.stake = Math.round(stake * 100) / 100; o.pnl = Math.round((o.filledN * (win ? 100 : 0) / 100 - stake) * 100) / 100; o.status = "settled"; chg = true; console.log("LIMIT-BOT settled " + JSON.stringify({ bot: b.name, ticker: o.ticker, win, pnl: o.pnl })); }
+      }
+    }
+  } finally { lbLiveBusy = false; if (chg) lbDirty = true; }
+}
+setInterval(() => { lbLiveTick().catch(() => {}); }, 2000).unref();
+async function lbKill(uid) { const L = lbLoad(); let cancelled = 0, failed = 0; for (const b of L) { if (b.mode === "live") b.on = false; for (const o of b.orders) if (o.live && (o.status === "resting" || o.status === "posting")) { if (o.orderId) { try { await comboSend(b.uid)("DELETE", "/portfolio/events/orders/" + encodeURIComponent(o.orderId) + "?market_ticker=" + encodeURIComponent(o.ticker)); cancelled++; } catch { failed++; } } o.status = (o.filledN || 0) > 0 ? "filled" : "cancelled"; } } lbSave(); return { cancelled, failed }; }
+app.get("/api/admin/lbots/risk", users.requireOwner, (_req, res) => res.json(lbRisk()));
+app.post("/api/admin/lbots/risk", users.requireOwner, wrap(async (req, res) => { const b = req.body || {}, r = { perBetCap: xsNum(b.perBetCap, 5, 1, 1000), maxOpen: xsNum(b.maxOpen, 25, 1, 100000), dailyLoss: xsNum(b.dailyLoss, 20, 1, 100000) }; fs.writeFileSync(LBRISK_FILE(), JSON.stringify(r)); res.json({ ok: true, ...r }); }));
+app.post("/api/admin/lbots/kill", users.requireOwner, wrap(async (req, res) => res.json({ ok: true, ...(await lbKill(req.uid)) })));
+app.get("/api/admin/lbots", users.requireOwner, (_req, res) => res.json({ bots: lbLoad().map((b) => ({ id: b.id, name: b.name, on: b.on, mode: b.mode, rule: b.rule, created: b.created, stats: lbStats(b), orders: b.orders.slice(0, 12) })) }));
+app.post("/api/admin/lbots", users.requireOwner, wrap(async (req, res) => {
+  const b = req.body || {}, L = lbLoad();
+  if (b.action === "create") { const rule = lbClean(b.rule); if (!rule.coins.length) throw new Error("Pick at least one coin."); if (L.length >= 25) throw new Error("Too many limit bots. Delete one first."); const live = b.mode === "live"; if (live && !b.liveOk) throw new Error("Confirm live betting first."); if (live && !users.getKalshiKey(req.uid)) throw new Error("Add your Kalshi key first."); L.push({ id: "lb" + Date.now().toString(36), uid: req.uid, name: String(b.name || "Limit bot").slice(0, 40), mode: live ? "live" : "paper", on: !live, rule, created: Date.now(), orders: [] }); }
+  else { const i = L.findIndex((x) => x.id === b.id); if (i < 0) throw new Error("No such bot."); if (b.action === "toggle") { if (!L[i].on && L[i].mode === "live" && !b.liveOk) throw new Error("Confirm live betting first."); L[i].on = !L[i].on; if (!L[i].on && L[i].mode === "live") { for (const o of L[i].orders) if (o.live && o.status === "resting" && o.orderId) { try { await comboSend(L[i].uid)("DELETE", "/portfolio/events/orders/" + encodeURIComponent(o.orderId) + "?market_ticker=" + encodeURIComponent(o.ticker)); o.status = (o.filledN || 0) > 0 ? "filled" : "cancelled"; } catch {} } } } else if (b.action === "delete") { if (L[i].mode === "live" && L[i].orders.some((o) => o.live && (o.status === "resting" || o.status === "filled"))) throw new Error("Turn the bot off and let its open orders finish first."); L.splice(i, 1); } else if (b.action === "clear") { if (L[i].mode === "live") throw new Error("A live bot's history is kept."); L[i].orders = []; } }
+  lbSave(); res.json({ ok: true });
+}));
 const etPeriods = (now = Date.now()) => { const f = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), day = f(now), dt = new Date(day + "T12:00:00Z"), back = (dt.getUTCDay() + 6) % 7, wk = new Date(dt.getTime() - back * 86400000).toISOString().slice(0, 10); return { f, day, wk, mo: day.slice(0, 7) }; }; // Eastern calendar day, week (Monday start) and month, for the per-bot Today / Week / Month / All totals
 const CB_RECENT = new Map(); // bot id -> { at, bt: { 30, 90, 180, 365: { n, roi } } }: the back test of each live combo bot by period, with the same price floors as the real bets
 async function cbRecentRefresh() { try { const risk = cbRisk(), mc = risk.minCombo || 0, DAY = 86400, now = Date.now() / 1000, byCache = {}, r1 = (x) => Math.round(x * 10) / 10;
@@ -1198,14 +1277,14 @@ function xsRun(q, kind, ctx) {
   const src = (c) => (ctx && ctx.S ? ctx.S[c] || [] : samplesWith(c) || []);
   const coins = String(q.coins || XS_COINS.join(",")).split(",").filter((c) => XS_COINS.includes(c)), bet = xsNum(q.bet, 10, 1, 100000);
   let e1 = Math.round(xsNum(q.e1, 12, 2, 14)), e2 = Math.round(xsNum(q.e2, 8, 1, 14)); if (e2 > e1) [e1, e2] = [e2, e1];
-  const pmin = xsNum(q.pmin, 35, 2, 98), pmax = xsNum(q.pmax, 65, 3, 99), thr = xsNum(q.thr, 0.15, 0, 20), lb = Math.round(xsNum(q.lb, 3, 1, 15)), tp = xsNum(q.tp, 10, 1, 60), stop = xsNum(q.stop, 0, 0, 90), xmin = Math.round(xsNum(q.xmin, 3, 0, 13)), slip = xsNum(q.slip, 1, 0, 10), hi = xsNum(q.hi, 90, 70, 99), off = xsNum(q.off, 2, 0, 20), thru = xsNum(q.thru, 1, 0, 10), mfee = xsNum(q.mfee, 25, 0, 100) / 100, lag = xsNum(q.lag, 50, 0, 100) / 100;
+  const pmin = xsNum(q.pmin, 35, 2, 98), pmax = xsNum(q.pmax, 65, 3, 99), thr = xsNum(q.thr, 0.15, 0, 20), lb = Math.round(xsNum(q.lb, 3, 1, 15)), tp = xsNum(q.tp, 10, 1, 60), stop = xsNum(q.stop, 0, 0, 90), xmin = Math.round(xsNum(q.xmin, 3, 0, 13)), slip = xsNum(q.slip, 1, 0, 10), hi = xsNum(q.hi, 90, 70, 99), off = xsNum(q.off, 2, 0, 20), thru = xsNum(q.thru, 1, 0, 10), mfee = xsNum(q.mfee, 25, 0, 100) / 100, lag = xsNum(q.lag, 50, 0, 100) / 100; const sideF = ["yes", "no", "fav"].includes(q.side) ? q.side : "both", gapQ = xsNum(q.gap, 0, 0, 50), minzQ = xsNum(q.minz, 0, 0, 5), postT = [], hold = kind === "limit";
   const ok = (y) => y != null && y !== hist.MISSING && y > 0 && y < 100, sidePx = (s, j, side) => { const y = s.p && s.p[j]; if (!ok(y)) return null; return side === "yes" ? y : 100 - y; };
   const mv = (s, k, L) => (s.b && s.b[k] > 0 && s.b[k + L] > 0 ? (s.b[k] / s.b[k + L] - 1) * 100 : null);
   const btcBy = ctx && ctx.btcBy ? ctx.btcBy : new Map(); if (kind === "leadlag" && !btcBy.size) for (const s of src("BTC")) btcBy.set(s.close, s);
   const fee = (c) => strat.feeC(c), trades = [];
   const finish = (s, coin, side, k, cost, exitFn) => { // cost = what we paid (cents), exitFn decides the exit
     const f0 = fee(cost) * (exitFn.maker ? mfee : 1), win = side === "yes" ? !!s.won : !s.won; let sell = null, how = "", f1 = 0;
-    for (let j = exitFn.start; j >= Math.max(xmin, 0) && j >= 0; j--) { const px = sidePx(s, j, side); if (px == null) continue;
+    for (let j = hold ? -1 : exitFn.start; j >= Math.max(xmin, 0) && j >= 0; j--) { const px = sidePx(s, j, side); if (px == null) continue;
       if (exitFn.maker) { if (px >= cost + tp + thru) { sell = cost + tp; how = "tp"; f1 = fee(sell) * mfee; break; } } else if (px - slip >= cost + tp) { sell = px - slip; how = "tp"; f1 = fee(sell); break; }
       if (stop > 0 && px - slip <= cost - stop) { sell = px - slip; how = "stop"; f1 = fee(Math.max(1, sell)); break; }
       if (j === xmin && xmin > 0) { sell = px - slip; how = "time"; f1 = fee(Math.max(1, sell)); break; } }
@@ -1215,8 +1294,11 @@ function xsRun(q, kind, ctx) {
   };
   for (const coin of coins) for (const s of src(coin)) {
     if (!s.p) continue;
-    if (kind === "maker") {
-      for (const side of ["yes", "no"]) { const p0 = sidePx(s, e1, side); if (p0 == null || p0 < pmin || p0 > pmax) continue; const lim = p0 - off; if (lim < 1) continue; let fk = null;
+    if (kind === "maker" || kind === "limit") {
+      for (const side of ["yes", "no"]) { if (sideF === "yes" || sideF === "no") { if (side !== sideF) continue; } else if (sideF === "fav") { const y0 = s.p[e1]; if (!ok(y0) || (side === "yes") !== (y0 >= 50)) continue; }
+        const p0 = sidePx(s, e1, side); if (p0 == null || p0 < pmin || p0 > pmax) continue; const lim = p0 - off; if (lim < 1) continue;
+        if (kind === "limit" && (gapQ > 0 || minzQ > 0)) { const vz = s.b && s.b[e1] > 0 ? strat.volFromB(s.b, e1) : null, cx = vz ? strat.ctxOf(s.b[e1], s.tg, vz, e1) : null; if (!cx) continue; const fairS = side === "yes" ? cx.fair : 100 - cx.fair, dz = side === "yes" ? cx.d : -cx.d; if (fairS - lim < gapQ || dz < minzQ) continue; }
+        postT.push(s.close); let fk = null;
         for (let j = e1 - 1; j >= Math.max(e2, 0); j--) { const px = sidePx(s, j, side); if (px != null && px <= lim - thru) { fk = j; break; } }
         if (fk != null) finish(s, coin, side, fk, lim, { maker: true, start: fk - 1 }); }
       continue; }
@@ -1231,12 +1313,12 @@ function xsRun(q, kind, ctx) {
   }
   const nowS = Date.now() / 1000;
   const one = (days) => { const lo = nowS - days * 86400, b = trades.filter((x) => x.close >= lo); let usd = 0, w = 0, cs = 0, peak = 0, dd = 0; const day = {}, how = { tp: 0, stop: 0, time: 0, settle: 0 }; for (const x of b) { usd += x.usd; if (x.win) w++; cs += x.cost; how[x.how]++; if (usd > peak) peak = usd; dd = Math.max(dd, peak - usd); const d = Math.floor(x.close / 86400); day[d] = (day[d] || 0) + x.usd; } const dv = Object.values(day);
-    return { days, bets: b.length, win: b.length ? Math.round(w / b.length * 1000) / 10 : null, usd: Math.round(usd * 100) / 100, roi: b.length ? Math.round(usd / (b.length * bet) * 1000) / 10 : null, avgCost: b.length ? Math.round(cs / b.length * 10) / 10 : null, maxDrop: Math.round(dd * 100) / 100, worstDay: dv.length ? Math.round(Math.min(...dv) * 100) / 100 : null, bestDay: dv.length ? Math.round(Math.max(...dv) * 100) / 100 : null, how }; };
+    const posts = postT.filter((c) => c >= lo).length; return { days, posts, fillPct: posts ? Math.round(b.length / posts * 1000) / 10 : null, bets: b.length, win: b.length ? Math.round(w / b.length * 1000) / 10 : null, usd: Math.round(usd * 100) / 100, roi: b.length ? Math.round(usd / (b.length * bet) * 1000) / 10 : null, avgCost: b.length ? Math.round(cs / b.length * 10) / 10 : null, maxDrop: Math.round(dd * 100) / 100, worstDay: dv.length ? Math.round(Math.min(...dv) * 100) / 100 : null, bestDay: dv.length ? Math.round(Math.max(...dv) * 100) / 100 : null, how }; };
   const yr = trades.filter((x) => x.close >= nowS - 365 * 86400), byCoin = {}; for (const x of yr) { const o = byCoin[x.coin] || (byCoin[x.coin] = { bets: 0, usd: 0 }); o.bets++; o.usd += x.usd; } for (const c of Object.keys(byCoin)) { byCoin[c].usd = Math.round(byCoin[c].usd * 100) / 100; byCoin[c].roi = Math.round(byCoin[c].usd / (byCoin[c].bets * bet) * 1000) / 10; }
   const half = (a, b2) => { const x = trades.filter((t) => t.close >= nowS - a * 86400 && t.close < nowS - b2 * 86400); const u = x.reduce((p, t) => p + t.usd, 0); return { roi: x.length ? Math.round(u / (x.length * bet) * 1000) / 10 : null, n: x.length }; }, ho = half(365, 182), hn = half(182, 0);
   return { kind, wins: [30, 90, 180, 365].map(one), byCoin, olderHalfRoi: ho.roi, newerHalfRoi: hn.roi, olderN: ho.n, newerN: hn.n };
 }
-for (const kind of ["momentum", "fade", "leadlag", "maker"]) app.get("/api/admin/xs/" + kind, users.requireOwner, wrap(async (req, res) => { res.json(xsRun(req.query, kind)); }));
+for (const kind of ["momentum", "fade", "leadlag", "maker", "limit"]) app.get("/api/admin/xs/" + kind, users.requireOwner, wrap(async (req, res) => { res.json(xsRun(req.query, kind)); }));
 { const flag = path.join(process.env.DATA_DIR || "./data", "xs-study-v1.done"); const t = setTimeout(() => { if (fs.existsSync(flag)) return; try { fs.writeFileSync(flag, "1"); } catch {}
   const runs = [["momentum", {}], ["momentum", { thr: 0.3, tp: 15, lb: 2 }], ["momentum", { e1: 14, e2: 10, tp: 6, xmin: 6 }], ["fade", {}], ["fade", { hi: 85, pmin: 8, pmax: 30, tp: 10 }], ["leadlag", {}], ["leadlag", { thr: 0.3, lag: 30, tp: 10 }], ["maker", {}], ["maker", { off: 3, tp: 6 }]];
   for (const [kind, q] of runs) { try { const r = xsRun(q, kind), y = r.wins[3], n = r.wins[0]; console.log("XS-STUDY " + JSON.stringify({ kind, q, y365: { bets: y.bets, win: y.win, roi: y.roi, usd: y.usd, avgCost: y.avgCost, how: y.how }, d30: { bets: n.bets, roi: n.roi }, d90: { bets: r.wins[1].bets, roi: r.wins[1].roi }, older: r.olderHalfRoi, newer: r.newerHalfRoi, byCoin: r.byCoin })); } catch (e) { console.log("XS-STUDY failed " + kind + " " + e.message); } }
