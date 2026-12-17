@@ -501,7 +501,14 @@ const REPORT_DIR = () => path.join(process.env.DATA_DIR || "./data", "reports");
 const tkey = (x) => [x.ticker, x.part, x.side, x.contracts, x.entry, Math.round((x.pnl || 0) * 100)].join("|"); // no time: the same bet settled twice (after a restart) counts once
 const archiveTrade = (id, tr) => { try { fs.mkdirSync(REPORT_DIR(), { recursive: true }); fs.appendFileSync(path.join(REPORT_DIR(), id + ".ndjson"), JSON.stringify(tr) + "\n"); } catch {} };
 const fakeFill = (x) => Math.round(x.entry) === 50; // paper fills at exactly 50¢ came from the feed's no-quote stand-in, not a real price: they never count toward a bot's record
+const rtMemo = new Map(); // bot id -> { sig, out }: the parsed trade list is reused until the archive file or the bot's own trades change (reading and parsing it on every page load made the live page slow)
 function readTrades(id) {
+  let sig = "none"; try { const st = fs.statSync(path.join(REPORT_DIR(), id + ".ndjson")); sig = st.size + ":" + st.mtimeMs; } catch {}
+  sig += "|" + (((bots[id] && bots[id].state.trades) || []).length);
+  const m = rtMemo.get(id); if (m && m.sig === sig) return m.out;
+  const out = readTradesRaw(id); rtMemo.set(id, { sig, out }); return out;
+}
+function readTradesRaw(id) {
   const seen = new Set(), out = [];
   const add = (x) => { if (!x || !Number.isFinite(x.t)) return; const k = tkey(x); if (seen.has(k)) return; seen.add(k); out.push(x); };
   try { for (const line of fs.readFileSync(path.join(REPORT_DIR(), id + ".ndjson"), "utf8").split("\n")) { if (line) { try { add(JSON.parse(line)); } catch {} } } } catch {}
@@ -976,6 +983,7 @@ async function kalshiReadWith(opts, p) {
 // Every real order is also appended to a permanent ledger (live-orders.jsonl) so the admin can download all of them, not just each user's latest 100.
 const LEDGER = () => path.join(process.env.DATA_DIR || "./data", "live-orders.jsonl");
 const SKIPS = () => path.join(process.env.DATA_DIR || "./data", "live-skips.jsonl"); // signals that never became an order (with the reason), kept apart so order statistics stay clean
+const ledgerMemo = { sig: "", rows: [] }; const ledgerRows = () => { try { const st = fs.statSync(LEDGER()), sig = st.size + ":" + st.mtimeMs; if (ledgerMemo.sig !== sig) { const rows = []; for (const ln of fs.readFileSync(LEDGER(), "utf8").split("\n")) { if (!ln) continue; try { rows.push(JSON.parse(ln)); } catch {} } ledgerMemo.sig = sig; ledgerMemo.rows = rows; } return ledgerMemo.rows; } catch { return []; } }; // every real order, parsed once and reused until the file changes
 const ledgerAdd = (uid, rec) => { try { const f = rec.skipped ? SKIPS() : LEDGER(); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.appendFileSync(f, JSON.stringify({ uid, ...rec }) + "\n"); } catch (e) { console.error("ledger:", e.message); } };
 const LIVE_DIR = () => path.join(process.env.DATA_DIR || "./data", "live");
 // Platform protections shared by every user's real bot: (1) a cap on the total money open across all users, (2) a pause on new entries while Kalshi is returning errors.
@@ -1402,7 +1410,7 @@ app.get("/api/live/estimate", users.requireUser, wrap(async (req, res) => { // c
   if (!tr.length) return res.json({ ok: true, bots: ids.length, trades: 0 });
   // Fill rate: of the markets a bot traded on paper since this account's first real order, the share where a real order actually filled. Real orders skip or miss many signals, so paper profit is scaled by it.
   const fr = {}, allMk = new Set(), fillMk = new Set(); let t0 = Infinity; const ords = [];
-  try { for (const ln of fs.readFileSync(LEDGER(), "utf8").split("\n")) { if (!ln) continue; try { const r = JSON.parse(ln); if (r.uid === req.uid && r.bot) { ords.push(r); if (r.t < t0) t0 = r.t; } } catch {} } } catch {}
+  for (const r of ledgerRows()) if (r.uid === req.uid && r.bot) { ords.push(r); if (r.t < t0) t0 = r.t; }
   if (ords.length) {
     const fl = new Set(ords.filter((o) => Number(o.filled) > 0).map((o) => o.bot + "|" + o.ticker)), pm = {};
     for (const x of tr) if (x.t >= t0) { const k = x.bot + "|" + x.ticker; (pm[x.bot] || (pm[x.bot] = new Set())).add(k); allMk.add(k); if (fl.has(k)) fillMk.add(k); }
@@ -1513,7 +1521,7 @@ const bybotH = async (req, res) => {
 app.get("/api/live/botstats", users.requireUser, wrap(async (req, res) => { // each followed bot's own record from its saved trades, scaled to the live bet amount
   const ids = String(req.query.ids || "").split(",").filter((id) => id && followable(req.uid, id)).slice(0, 25), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), list = liveBots(req.uid), out = {};
   const ords = []; let t0 = Infinity; // real orders: what share of each bot's paper signals really filled on this account
-  try { for (const ln of fs.readFileSync(LEDGER(), "utf8").split("\n")) { if (!ln) continue; try { const r = JSON.parse(ln); if (r.uid === req.uid && r.bot) { ords.push(r); if (r.t < t0) t0 = r.t; } } catch {} } } catch {}
+  for (const r of ledgerRows()) if (r.uid === req.uid && r.bot) { ords.push(r); if (r.t < t0) t0 = r.t; }
   const fl = new Set(ords.filter((o) => Number(o.filled) > 0).map((o) => o.bot + "|" + o.ticker)), mkOf = {}, allMk = new Set(), fillMk = new Set();
   for (const id of ids) { const m = new Set(); for (const x of readTrades(id)) if (x.t >= t0 && x.ticker && !fakeFill(x)) { m.add(id + "|" + x.ticker); allMk.add(id + "|" + x.ticker); if (fl.has(id + "|" + x.ticker)) fillMk.add(id + "|" + x.ticker); } mkOf[id] = m; }
   const fAll = allMk.size >= 8 ? Math.min(1, fillMk.size / allMk.size) : 1, fOf = (id) => { const m = mkOf[id]; return m && m.size >= 8 ? Math.min(1, [...m].filter((k) => fl.has(k)).length / m.size) : fAll; };
