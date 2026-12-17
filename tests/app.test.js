@@ -418,3 +418,10 @@ test("bot grade: five checks, A to F, and a failing return check caps the grade 
   const bad = gradeBot({ roi365: -2, roi90: -1, roi60: 1, roi30: 2, bets365: 50, bets90: 10, legs: 5, avgChance: 70, minsLeft: 1 }); assert.equal(bad.letter, "F");
   const stack = gradeBot({ roi365: 12, roi90: 10, bets365: 900, bets90: 220 }); assert.equal(stack.letter, "A"); assert.equal(stack.applicable, 3);
 });
+
+test("bot grade on real money bets: 50 bets is enough, a losing real result fails the return check", async () => {
+  const { gradeBot } = await import("../public/grade.js");
+  const ok = gradeBot({ real: 1, haircut: 0, roi365: 3, roi30: 1, bets365: 60, legs: 3, avgChance: 87, minsLeft: 3 }); assert.equal(ok.letter, "A");
+  const loss = gradeBot({ real: 1, haircut: 0, roi365: -8.4, roi30: -1, bets365: 62, legs: 4, avgChance: 85.8, minsLeft: 3 }); assert.equal(loss.checks[0].ok, false); assert.ok("DF".includes(loss.letter), loss.letter);
+  const few = gradeBot({ real: 1, haircut: 0, roi365: 11, roi30: 1, bets365: 6, legs: 3, avgChance: 86, minsLeft: 3 }); assert.equal(few.checks[2].ok, false);
+});
