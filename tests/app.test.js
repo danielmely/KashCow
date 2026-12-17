@@ -408,3 +408,13 @@ test("skipped combo signals are summarized by reason with the win rate and the r
   const r = shadowSummary(L, fee); assert.equal(r.settled, 3); assert.equal(r.waiting, 1);
   assert.equal(r.by.priceTooHigh.win, 50); assert.equal(r.by.priceTooHigh.withAsk, 2); assert.equal(r.by.priceTooHigh.roiAtAsk, -38.27); assert.equal(r.by["lowChance 4L"].n, 1); assert.equal(r.by.lowChance.roiAtAsk, null);
 });
+
+test("bot grade: five checks, A to F, and a failing return check caps the grade at C", async () => {
+  const { gradeBot } = await import("../public/grade.js");
+  const good = gradeBot({ roi365: 9, roi90: 8, roi60: 7, roi30: 6, bets365: 800, bets90: 200, legs: 3, avgChance: 86, minsLeft: 5 });
+  assert.equal(good.letter, "A"); assert.equal(good.passed, 5); assert.equal(good.expected, 5);
+  const thin = gradeBot({ roi365: 9, roi90: 8, roi60: 7, roi30: 6, bets365: 60, bets90: 20, legs: 3, avgChance: 86, minsLeft: 5 }); assert.equal(thin.letter, "B");
+  const lowRet = gradeBot({ roi365: 1.3, roi90: 0.6, roi60: 0.7, roi30: 0.9, bets365: 19000, bets90: 7000, legs: 3, avgChance: 85, minsLeft: 3 }); assert.equal(lowRet.letter, "C"); assert.equal(lowRet.checks[0].ok, false);
+  const bad = gradeBot({ roi365: -2, roi90: -1, roi60: 1, roi30: 2, bets365: 50, bets90: 10, legs: 5, avgChance: 70, minsLeft: 1 }); assert.equal(bad.letter, "F");
+  const stack = gradeBot({ roi365: 12, roi90: 10, bets365: 900, bets90: 220 }); assert.equal(stack.letter, "A"); assert.equal(stack.applicable, 3);
+});
