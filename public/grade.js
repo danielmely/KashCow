@@ -2,10 +2,14 @@
 // Failing the return check, or the live check, caps the grade at C, however good the rest looks.
 export const MARGIN = 1; // a return has to clear +1%, not just be above 0, to count (a +0.2% bot is a coin flip)
 export const LIVE_GAP = 5, LIVE_MIN = 30; // with 30+ live trades, the live win rate may not trail the test by more than 5 points
+export const REAL_MIN = 50; // real bets needed before a bot is judged by its own results
 export const HAIRCUT = 4; // points real combo bets have done worse than the back test; pass haircut: 0 for bots where it has not been measured
 const n = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
 export function gradeBot(s) {
-  const r365 = n(s.roi365), r90 = n(s.roi90), r60 = n(s.roi60), r30 = n(s.roi30), b365 = n(s.bets365), b90 = n(s.bets90), legs = n(s.legs), chance = n(s.avgChance), mins = n(s.minsLeft), hc = s.haircut == null ? HAIRCUT : s.haircut, real = !!s.real, ln = n(s.liveN), lw = n(s.liveWin), bw = n(s.btWin);
+  let r365 = n(s.roi365), r90 = n(s.roi90), r60 = n(s.roi60), r30 = n(s.roi30), b365 = n(s.bets365), b90 = n(s.bets90), legs = n(s.legs), chance = n(s.avgChance), mins = n(s.minsLeft), hc = s.haircut == null ? HAIRCUT : s.haircut, real = !!s.real, ln = n(s.liveN), lw = n(s.liveWin), bw = n(s.btWin);
+  // A real-money bot with under 50 bets is too new to judge by its own P/L (one loss swings it): until then Return and Recent come from its back test, with the usual haircut, and the grade is shown as provisional.
+  const early = real && b365 != null && b365 < REAL_MIN && n(s.btRoi365) != null;
+  if (early) { r365 = n(s.btRoi365); r90 = n(s.btRoi90); r30 = n(s.btRoi30); r60 = null; hc = HAIRCUT; }
   const c = [];
   const exp = r365 == null ? null : Math.round((r365 - hc) * 10) / 10;
   const sg = (x) => (x > 0 ? "+" : "") + x;
@@ -18,12 +22,13 @@ export function gradeBot(s) {
   c.push({ id: "chance", label: "Chance & time", ok: cOk == null && mOk == null ? null : cOk !== false && mOk !== false, tip: "Combo chance 80%+ and no betting in the last 3 minutes, where real bets lost the most." });
   const lv = ln != null && lw != null && bw != null && ln >= LIVE_MIN ? lw >= bw - LIVE_GAP : null;
   c.push({ id: "live", label: "Live", ok: lv, tip: lv == null ? "Needs " + LIVE_MIN + "+ live trades to compare with the test." : "Live win rate " + Math.round(lw) + "% over " + Math.round(ln) + " trades vs " + Math.round(bw) + "% expected. It may trail by at most " + LIVE_GAP + " points." });
-  const act = c.filter((x) => x.ok != null), miss = act.filter((x) => !x.ok).length, passed = act.length - miss;
+  const act = c.filter((x) => x.ok != null && !(early && x.id === "bets")), miss = act.filter((x) => !x.ok).length, passed = act.length - miss;
   let g = act.length < 2 ? "?" : ["A", "B", "C", "D"][miss] || "F";
   if (g !== "?" && (c[0].ok === false || lv === false) && "AB".includes(g)) g = "C";
-  return { letter: g, passed, applicable: act.length, checks: c, expected: exp };
+  return { letter: g, passed, applicable: act.length, checks: c, expected: exp, early, bets: b365 };
 }
 export function gradeChips(gr) {
+  if (gr.early) return '<div style="margin-top:8px"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="min-width:30px;text-align:center;font-weight:700;font-size:16px;padding:3px 8px;border-radius:8px;border:1.5px solid var(--mu,#888);color:var(--mu,#888)">?</span><span class="small" style="color:var(--mu,#888)">Too early to rate ('+Math.round(gr.bets)+' of '+REAL_MIN+' real bets). Back test alone would grade it '+gr.letter+'.</span></div><span class="small" style="line-height:1.7">'+gr.checks.filter((x) => x.id !== "bets").map((x) => '<span title="' + x.tip.replace(/"/g, "&quot;") + '" onclick="window.cmToast&&this.title&&cmToast(this.title)" style="cursor:pointer;margin-right:8px;color:var(--mu,#888)">' + (x.ok == null ? "·" : x.ok ? "✓" : "✗") + " " + x.label + "</span>").join("")+"</span></div>";
   const col = { A: "var(--g)", B: "var(--g)", C: "var(--y,#e0b341)", D: "var(--r)", F: "var(--r)", "?": "var(--mu,#888)" }[gr.letter];
   const mk = (x) => (x.ok == null ? "·" : x.ok ? "✓" : "✗");
   return '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px"><span style="min-width:30px;text-align:center;font-weight:700;font-size:16px;padding:3px 8px;border-radius:8px;border:1.5px solid ' + col + ";color:" + col + '">' + gr.letter + '</span><span class="small" style="line-height:1.7">' + gr.checks.map((x) => '<span title="' + x.tip.replace(/"/g, "&quot;") + '" onclick="window.cmToast&&this.title&&cmToast(this.title)" style="cursor:pointer;margin-right:8px;color:' + (x.ok == null ? "var(--mu,#888)" : x.ok ? "var(--g)" : "var(--r)") + '">' + mk(x) + " " + x.label + "</span>").join("") + "</span></div>";

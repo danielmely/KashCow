@@ -451,3 +451,13 @@ test("a flat 50c on both sides is treated as no quote, a real 50c market is not"
   assert.equal(noQuote({ yesAsk: 96, noAsk: 5 }), false);
   assert.equal(noQuote(null), false);
 });
+
+test("a real bot with under 50 bets is graded provisionally from its back test, not its own P/L", async () => {
+  const { gradeBot, gradeChips } = await import("../public/grade.js");
+  const base = { real: 1, haircut: 0, bets365: 36, legs: 3, avgChance: 90, minsLeft: 4, liveN: 36, liveWin: 92, btWin: 88, btRoi365: 6, btRoi90: 5, btRoi30: 4 };
+  const lucky = gradeBot({ ...base, roi365: 9, roi30: 1 }), unlucky = gradeBot({ ...base, roi365: -3, roi30: -1 });
+  assert.equal(lucky.early, true); assert.equal(unlucky.early, true);
+  assert.equal(lucky.letter, unlucky.letter); // one loss no longer changes it
+  assert.ok(gradeChips(unlucky).includes("Too early to rate"));
+  const grown = gradeBot({ ...base, bets365: 80, liveN: 80, roi365: -3, roi30: -1 }); assert.equal(grown.early, false); assert.ok("CDF".includes(grown.letter), grown.letter); // real results take over at 50+
+});
