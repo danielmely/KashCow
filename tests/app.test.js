@@ -425,3 +425,12 @@ test("bot grade on real money bets: 50 bets is enough, a losing real result fail
   const loss = gradeBot({ real: 1, haircut: 0, roi365: -8.4, roi30: -1, bets365: 62, legs: 4, avgChance: 85.8, minsLeft: 3 }); assert.equal(loss.checks[0].ok, false); assert.ok("DF".includes(loss.letter), loss.letter);
   const few = gradeBot({ real: 1, haircut: 0, roi365: 11, roi30: 1, bets365: 6, legs: 3, avgChance: 86, minsLeft: 3 }); assert.equal(few.checks[2].ok, false);
 });
+
+test("bot grade: a return under +1% does not pass, and a live win rate far under the test caps the grade at C", async () => {
+  const { gradeBot } = await import("../public/grade.js");
+  const thin = gradeBot({ haircut: 0, roi365: 0.2, roi30: 0.2, roi90: 0.5, bets365: 400, bets90: 120, legs: 3, avgChance: 90, minsLeft: 4 });
+  assert.equal(thin.checks[0].ok, false); assert.equal(thin.checks[1].ok, false); assert.ok("CD".includes(thin.letter), thin.letter);
+  const good = gradeBot({ haircut: 0, roi365: 6, roi30: 2, roi90: 3, bets365: 400, bets90: 120, legs: 3, avgChance: 90, minsLeft: 4, liveN: 50, liveWin: 91, btWin: 94 }); assert.equal(good.letter, "A");
+  const lag = gradeBot({ haircut: 0, roi365: 6, roi30: 2, roi90: 3, bets365: 400, bets90: 120, legs: 3, avgChance: 90, minsLeft: 4, liveN: 50, liveWin: 84, btWin: 95 }); assert.equal(lag.checks.find((x) => x.id === "live").ok, false); assert.equal(lag.letter, "C");
+  const few = gradeBot({ haircut: 0, roi365: 6, roi30: 2, roi90: 3, bets365: 400, bets90: 120, legs: 3, avgChance: 90, minsLeft: 4, liveN: 10, liveWin: 50, btWin: 95 }); assert.equal(few.checks.find((x) => x.id === "live").ok, null);
+});
