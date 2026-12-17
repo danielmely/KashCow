@@ -443,3 +443,11 @@ test("pause flag needs real losses plus a weak recent back test", async () => {
   assert.equal(pauseFlag({ realBets: 202, realRoi: 0.7, bt30: -0.6, bt30n: 150 }), null); // real money is fine
   assert.equal(pauseFlag({ realBets: 30, realRoi: -1, bt30: 3, bt30n: 100 }), null); // back test is fine
 });
+
+test("a flat 50c on both sides is treated as no quote, a real 50c market is not", async () => {
+  const { noQuote } = await import("../bot.js");
+  assert.equal(noQuote({ yesAsk: 50, noAsk: 50 }), true);
+  assert.equal(noQuote({ yesAsk: 50, noAsk: 52 }), false);
+  assert.equal(noQuote({ yesAsk: 96, noAsk: 5 }), false);
+  assert.equal(noQuote(null), false);
+});

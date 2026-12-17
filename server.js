@@ -500,6 +500,7 @@ export function fanOut(botId, e) { for (const c of lives.values()) { if (c.state
 const REPORT_DIR = () => path.join(process.env.DATA_DIR || "./data", "reports");
 const tkey = (x) => [x.ticker, x.part, x.side, x.contracts, x.entry, Math.round((x.pnl || 0) * 100)].join("|"); // no time: the same bet settled twice (after a restart) counts once
 const archiveTrade = (id, tr) => { try { fs.mkdirSync(REPORT_DIR(), { recursive: true }); fs.appendFileSync(path.join(REPORT_DIR(), id + ".ndjson"), JSON.stringify(tr) + "\n"); } catch {} };
+const fakeFill = (x) => Math.round(x.entry) === 50; // paper fills at exactly 50¢ came from the feed's no-quote stand-in, not a real price: they never count toward a bot's record
 function readTrades(id) {
   const seen = new Set(), out = [];
   const add = (x) => { if (!x || !Number.isFinite(x.t)) return; const k = tkey(x); if (seen.has(k)) return; seen.add(k); out.push(x); };
@@ -1391,7 +1392,7 @@ app.get("/api/admin/kcombo/bets", users.requireOwner, (_req, res) => { let out =
 app.get("/api/live/estimate", users.requireUser, wrap(async (req, res) => { // combined estimate for the chosen bots: what their past trades would have made per day if every bet were the live per-bet amount
   const ids = String(req.query.ids || "").split(",").filter((id) => id && followable(req.uid, id)).slice(0, 25), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), days = 30, from = Date.now() - days * 86400000;
   const et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const tr = ids.flatMap((id) => readTrades(id).map((x) => ({ ...x, bot: id }))).filter((x) => x.t >= from && Number.isFinite(x.ret)).sort((a, b) => a.t - b.t);
+  const tr = ids.flatMap((id) => readTrades(id).map((x) => ({ ...x, bot: id }))).filter((x) => x.t >= from && Number.isFinite(x.ret) && !fakeFill(x)).sort((a, b) => a.t - b.t);
   if (!tr.length) return res.json({ ok: true, bots: ids.length, trades: 0 });
   // Fill rate: of the markets a bot traded on paper since this account's first real order, the share where a real order actually filled. Real orders skip or miss many signals, so paper profit is scaled by it.
   const fr = {}, allMk = new Set(), fillMk = new Set(); let t0 = Infinity; const ords = [];
@@ -1508,13 +1509,13 @@ app.get("/api/live/botstats", users.requireUser, wrap(async (req, res) => { // e
   const ords = []; let t0 = Infinity; // real orders: what share of each bot's paper signals really filled on this account
   try { for (const ln of fs.readFileSync(LEDGER(), "utf8").split("\n")) { if (!ln) continue; try { const r = JSON.parse(ln); if (r.uid === req.uid && r.bot) { ords.push(r); if (r.t < t0) t0 = r.t; } } catch {} } } catch {}
   const fl = new Set(ords.filter((o) => Number(o.filled) > 0).map((o) => o.bot + "|" + o.ticker)), mkOf = {}, allMk = new Set(), fillMk = new Set();
-  for (const id of ids) { const m = new Set(); for (const x of readTrades(id)) if (x.t >= t0 && x.ticker) { m.add(id + "|" + x.ticker); allMk.add(id + "|" + x.ticker); if (fl.has(id + "|" + x.ticker)) fillMk.add(id + "|" + x.ticker); } mkOf[id] = m; }
+  for (const id of ids) { const m = new Set(); for (const x of readTrades(id)) if (x.t >= t0 && x.ticker && !fakeFill(x)) { m.add(id + "|" + x.ticker); allMk.add(id + "|" + x.ticker); if (fl.has(id + "|" + x.ticker)) fillMk.add(id + "|" + x.ticker); } mkOf[id] = m; }
   const fAll = allMk.size >= 8 ? Math.min(1, fillMk.size / allMk.size) : 1, fOf = (id) => { const m = mkOf[id]; return m && m.size >= 8 ? Math.min(1, [...m].filter((k) => fl.has(k)).length / m.size) : fAll; };
   for (const id of ids) {
-    const f = ords.length ? fOf(id) : 1, tr = readTrades(id).filter((x) => Number.isFinite(x.ret)), meta = list.find((b) => b.id === id) || {}; let cum = 0, pk = 0, dd = 0, w = 0, ws = 0, ls = 0, run = 0, bw = -Infinity, bl = Infinity; const days = {}, from30 = Date.now() - 30 * 86400000; let p30 = 0, n30 = 0, w30 = 0; const PP = etPeriods(); let pw = 0, pm = 0;
+    const f = ords.length ? fOf(id) : 1, tr = readTrades(id).filter((x) => Number.isFinite(x.ret) && !fakeFill(x)), fake = readTrades(id).filter(fakeFill).length, meta = list.find((b) => b.id === id) || {}; let cum = 0, pk = 0, dd = 0, w = 0, ws = 0, ls = 0, run = 0, bw = -Infinity, bl = Infinity; const days = {}, from30 = Date.now() - 30 * 86400000; let p30 = 0, n30 = 0, w30 = 0; const PP = etPeriods(); let pw = 0, pm = 0;
     for (const x of tr) { const p = x.ret * amt * f; cum += p; pk = Math.max(pk, cum); dd = Math.max(dd, pk - cum); if (x.ret > 0) { w++; run = run > 0 ? run + 1 : 1; ws = Math.max(ws, run); } else { run = run < 0 ? run - 1 : -1; ls = Math.max(ls, -run); } const d = et(x.t); days[d] = (days[d] || 0) + p; if (d >= PP.wk) pw += p; if (d.slice(0, 7) === PP.mo) pm += p; bw = Math.max(bw, p); bl = Math.min(bl, p); if (x.t >= from30) { p30 += p; n30++; if (x.ret > 0) w30++; } }
     const dv = Object.values(days), td = days[et(Date.now())] || 0, r2 = (v) => Math.round(v * 100) / 100, n = tr.length;
-    out[id] = { id, label: meta.label || id, coin: meta.coin || "", fill: ords.length ? Math.round(f * 100) : null, n, wins: w, losses: n - w, win: n ? Math.round((w / n) * 1000) / 10 : null, pnl: r2(cum), maxDrop: r2(dd), worstDay: dv.length ? r2(Math.min(...dv)) : 0, bestDay: dv.length ? r2(Math.max(...dv)) : 0, today: r2(td), week: r2(pw), month: r2(pm), days: dv.length, avg: n ? r2(cum / n) : 0, bestBet: n ? r2(bw) : 0, worstBet: n ? r2(bl) : 0, winStreak: ws, loseStreak: ls, d30: { n: n30, wins: w30, pnl: r2(p30) }, since: n ? tr[0].t : null };
+    out[id] = { id, label: meta.label || id, coin: meta.coin || "", fill: ords.length ? Math.round(f * 100) : null, n, wins: w, losses: n - w, win: n ? Math.round((w / n) * 1000) / 10 : null, pnl: r2(cum), maxDrop: r2(dd), worstDay: dv.length ? r2(Math.min(...dv)) : 0, bestDay: dv.length ? r2(Math.max(...dv)) : 0, today: r2(td), week: r2(pw), month: r2(pm), days: dv.length, avg: n ? r2(cum / n) : 0, bestBet: n ? r2(bw) : 0, worstBet: n ? r2(bl) : 0, winStreak: ws, loseStreak: ls, fake, d30: { n: n30, wins: w30, pnl: r2(p30) }, since: n ? tr[0].t : null };
   }
   res.json({ ok: true, amt, bots: out, order: ids });
 }));

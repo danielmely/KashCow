@@ -44,6 +44,8 @@ export function newState(start = 100, key = "trend15") {
   return { v: 1, mode: "preset", preset: key, cfg: cleanCfg({}, PRESETS[key].cfg), enabled: false, runDays: null, run: null, startBalance: start, cash: start, realized: 0, lots: [], trades: [], plans: {}, log: [], dailyLossPct: 10, day: { key: "", startEquity: start, pnl: 0, halted: false }, seq: 0 };
 }
 
+// A real order book never shows 50¢ on both sides (the two asks add up to more than 100). The feed shows exactly that when it has no quote, so paper bets must not fill on it.
+export const noQuote = (mkt) => !!mkt && mkt.yesAsk === 50 && mkt.noAsk === 50;
 export function createBot({ learnOf = () => null, adminOk = () => true, recFor, onChange = () => {}, onEntry = () => {}, onTrade = () => {}, canTrade = () => null, state = newState() }) {
   const S = state;
   const note = (now, msg) => { S.log.unshift({ t: now, msg }); if (S.log.length > 40) S.log.length = 40; };
@@ -94,6 +96,7 @@ export function createBot({ learnOf = () => null, adminOk = () => true, recFor, 
   function tryPart(now, mkt, plan, j) {
     const ask = plan.side === "yes" ? mkt.yesAsk : mkt.noAsk, sp = ask - SLIP;
     if (!(ask > 0 && ask < 100)) return note(now, `Part ${j + 1}: no price`);
+    if (noQuote(mkt)) return note(now, `Part ${j + 1}: no real quote (both sides show a flat 50¢)`);
     const unit = (ask + feeC(ask)) / 100;
     if (plan.stake === null) { // first attempt fixes the size
       plan.stake = plan.fraction * equity();
@@ -250,6 +253,7 @@ export function createBot({ learnOf = () => null, adminOk = () => true, recFor, 
   }
   function presetBuy(now, mkt, kind, m, pk, pct, key) {
     const C = S.cfg, ask = pk.side === "yes" ? mkt.yesAsk : mkt.noAsk, unit = (ask + feeC(ask)) / 100;
+    if (noQuote(mkt)) return note(now, `${kl(kind)} at ${m} min: skipped, the market has no real quote (both sides show a flat 50¢).`);
     if (C.maxPx > 0 && ask + feeC(ask) > C.maxPx) return note(now, `${kl(kind)} at ${m} min: skipped, ${ask}¢ is over the ${C.maxPx}¢ price limit.`);
     if (adminOk() && C.minZ > 0) { const cz = ctxOf(mkt.spot, mkt.target, mkt.vol, m); if (cz && (pk.side === "yes" ? cz.d : -cz.d) < C.minZ) return note(now, `${kl(kind)} at ${m} min: skipped, the price is too close to the target (needs ${C.minZ} standard deviations of cushion).`); }
     let stake = C.sizeMode === "fixed" ? C.fixed : (pct / 100) * equity();
@@ -269,7 +273,7 @@ export function createBot({ learnOf = () => null, adminOk = () => true, recFor, 
       if (now < p.due) continue; if (p.ticker !== mkt.ticker && now < p.close) continue;
       S.pend.splice(S.pend.indexOf(p), 1);
       const C = S.cfg, side = p.side, ask = side === "yes" ? mkt.yesAsk : mkt.noAsk;
-      if (p.ticker !== mkt.ticker || !(ask > 0 && ask < 100) || now >= p.close - 5000) { note(now, `${p.label} at ${p.m} min: no fill, the market had no offer.`); continue; }
+      if (p.ticker !== mkt.ticker || !(ask > 0 && ask < 100) || noQuote(mkt) || now >= p.close - 5000) { note(now, `${p.label} at ${p.m} min: no fill, the market had no offer.`); continue; }
       if (ask > p.seen + PAPER_SLIP) { note(now, `${p.label} at ${p.m} min: skipped, price ran from ${p.seen}¢ to ${ask}¢ (over the ${PAPER_SLIP}¢ allowance), as a real order would be.`); continue; }
       const contracts = p.contracts, fee = (contracts * feeC(ask)) / 100, cost = (contracts * ask) / 100 + fee;
       if (cost > S.cash + 1e-9) { note(now, `${p.label} at ${p.m} min: not enough cash.`); continue; }
