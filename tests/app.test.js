@@ -461,3 +461,16 @@ test("a real bot with under 50 bets is graded provisionally from its back test, 
   assert.ok(gradeChips(unlucky).includes("Too early to rate"));
   const grown = gradeBot({ ...base, bets365: 80, liveN: 80, roi365: -3, roi30: -1 }); assert.equal(grown.early, false); assert.ok("CDF".includes(grown.letter), grown.letter); // real results take over at 50+
 });
+
+test("the account-wide flip guard sells a held bet near the close when the price is back by the target, and only then", async () => {
+  const { createLive, loadLive } = await import("../live.js"), posted = [];
+  let t = 1.8e12; const T = "KXBTC15M-X";
+  const api = { get: async (p) => (p.startsWith("/portfolio/positions") ? { market_positions: [{ ticker: T, position: 5 }] } : p.startsWith("/markets/") ? { market: { yes_bid_dollars: "0.97", no_bid_dollars: "0.02", yes_ask_dollars: "0.98", no_ask_dollars: "0.03" } } : {}), post: async (p, b) => { posted.push(b); return { fill_count: 5 }; } };
+  const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live-flip.json")); Object.assign(st, { armed: true, flipGuard: 0.5, orders: [{ t: t - 600000, bot: "b1", ticker: T, side: "yes", filled: 5, cost: 450, close: t + 3000 }] });
+  const live = createLive({ api, getKeySet: () => true, state: st, persist: () => {}, now: () => t });
+  const mk = (spot) => ({ BTC: { ticker: T, spot, target: 100000, vol: 0.5, yesAsk: 98, noAsk: 3, close: t + 3000 } });
+  await live.flipCheck(mk(101000), t); assert.equal(posted.length, 0, "price still far above the target: hold");
+  await live.flipCheck(mk(100005), t); assert.equal(posted.length, 1, "price back near the target: sell"); assert.equal(posted[0].count, "5");
+  await live.flipCheck(mk(100005), t); assert.equal(posted.length, 1, "only one attempt per market");
+  st.flipGuard = 0; st.orders[0].ticker = "KXBTC15M-Y"; await live.flipCheck({ BTC: { ...mk(100005).BTC, ticker: "KXBTC15M-Y" } }, t); assert.equal(posted.length, 1, "off means off");
+});
