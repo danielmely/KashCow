@@ -247,10 +247,10 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
     finally { if (held && A && A === acct) { A.balance += held; A.open -= held; if (A.shard != null) A.shard += held; } }
   }
   function config(c) {
-    if (S.armed) throw new Error("Switch the real bot off before changing settings.");
+    // settings can be changed while the bot is on: a bet already placed keeps the values it was placed with, and the next entry uses the new ones
     if (c.botIds !== undefined || c.botId !== undefined) { // follow up to 25 bots at once; they share the same per-bet, daily-loss and open-money limits
       const list = Array.isArray(c.botIds) ? c.botIds : c.botId ? [c.botId] : [];
-      S.botIds = [...new Set(list.map(String).filter(Boolean))].slice(0, MAX_BOTS); S.botId = S.botIds[0] || null;
+      const nb = [...new Set(list.map(String).filter(Boolean))].slice(0, MAX_BOTS); if (S.armed && !nb.length) throw new Error("Keep at least one bot while the real bot is on."); S.botIds = nb; S.botId = S.botIds[0] || null;
     }
     S.sizing = ""; // Martingale and Kelly removed: always normal sizing
     if (c.mgMult !== undefined) S.mgMult = clamp(c.mgMult, 1.1, 5, 2); if (c.mgMax !== undefined) S.mgMax = Math.round(clamp(c.mgMax, 1, 10, 4)); if (c.kFrac !== undefined) S.kFrac = clamp(c.kFrac, 0.05, 1, 0.25);

@@ -474,3 +474,11 @@ test("the account-wide flip guard sells a held bet near the close when the price
   await live.flipCheck(mk(100005), t); assert.equal(posted.length, 1, "only one attempt per market");
   st.flipGuard = 0; st.orders[0].ticker = "KXBTC15M-Y"; await live.flipCheck({ BTC: { ...mk(100005).BTC, ticker: "KXBTC15M-Y" } }, t); assert.equal(posted.length, 1, "off means off");
 });
+
+test("live settings can be changed while the real bot is on, but it keeps at least one bot", async () => {
+  const { createLive, loadLive } = await import("../live.js");
+  const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live-cfg.json")); Object.assign(st, { armed: true, botIds: ["b1"], botId: "b1", perBetCap: 2 });
+  const live = createLive({ api: { get: async () => ({}), post: async () => ({}) }, getKeySet: () => true, state: st, persist: () => {}, now: () => 1.8e12 });
+  live.config({ perBetCap: 4, maxOpen: 30, botIds: ["b1", "b2"] }); assert.equal(st.perBetCap, 4); assert.equal(st.maxOpen, 30); assert.deepEqual(st.botIds, ["b1", "b2"]); assert.equal(st.armed, true);
+  assert.throws(() => live.config({ botIds: [] }), /at least one bot/);
+});
