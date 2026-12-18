@@ -857,6 +857,7 @@ function botStepNow() {
     const mkts = { BTC: live.ts && now - live.ts < 15000 ? currentBtcMarket(now) : null, ...Object.fromEntries(ALT.map((a) => [a, currentCoinMarket(a, now)])) };
     for (const c of lives.values()) { try { if (c.state.armed && c.state.flipGuard) c.flipCheck(mkts, now); } catch {} } // account-wide flip guard on real bets
     try { lbStep(now, mkts); } catch {} // Live Limit Bots (paper forward test)
+    try { tickRec(now, mkts); } catch {} // second-by-second price recorder (read-only study data)
     for (const id of botIds()) {
       const mkt = mkts[assetFor(id)];
       const b = bots[id], sig = () => b.state.trades.length + b.state.lots.length + b.state.log.length + b.state.cash + (b.state.realized || 0) + (b.state.trades[0] ? b.state.trades[0].t : 0), before = sig(); // a lost bet changes none of the counts or the cash, so it needs its own signs or it is never saved and settles again after a restart
@@ -1405,6 +1406,51 @@ try { xsJob = JSON.parse(fs.readFileSync(XS_JOB_FILE(), "utf8")); } catch {}
     console.log("LIMITSWEEP done");
   } catch (e) { console.log("LIMITSWEEP failed " + e.message); }
 }, 150000); if (t.unref) t.unref(); }
+// ---- Second-by-second recorder: once a second, every coin's current 15-minute market (yes/no ask) and spot price go to a daily file. Read-only study data; it never trades.
+const TICK_DIR = () => path.join(process.env.DATA_DIR || "./data", "ticks");
+let tickLast = 0, tickBuf = [], tickSeen = new Map(), tickBytes = null, tickFlushAt = 0, tickOk = true;
+function tickRec(now, mkts) {
+  if (!tickOk || now - tickLast < 1000) return; tickLast = now; const ts = Math.floor(now / 1000);
+  for (const c of XS_COINS) { const m = mkts[c]; if (!m || !m.ticker || !m.close || !(m.spot > 0)) continue;
+    const key = m.ticker + "|" + (m.target || ""); if (!tickSeen.has(key)) { tickSeen.set(key, ts); tickBuf.push("M," + c + "," + m.ticker + "," + m.close + "," + (m.target != null ? m.target : "")); }
+    tickBuf.push("T," + ts + "," + m.ticker + "," + (m.yesAsk != null ? m.yesAsk : "") + "," + (m.noAsk != null ? m.noAsk : "") + "," + m.spot); }
+  if (tickSeen.size > 400) for (const [k, v] of tickSeen) if (ts - v > 7200) tickSeen.delete(k);
+  if (now - tickFlushAt > 5000 && tickBuf.length) { tickFlushAt = now; const txt = tickBuf.join("\n") + "\n"; tickBuf = [];
+    try { fs.mkdirSync(TICK_DIR(), { recursive: true }); const d = new Date(now).toISOString().slice(0, 10).replace(/-/g, ""); fs.appendFile(path.join(TICK_DIR(), "ticks-" + d + ".csv"), txt, () => {});
+      if (tickBytes == null || Math.random() < 0.01) { let tot = 0; const files = fs.readdirSync(TICK_DIR()).filter((f) => /^ticks-\d{8}\.csv$/.test(f)).sort(); for (const f of files) tot += fs.statSync(path.join(TICK_DIR(), f)).size; tickBytes = tot; for (const f of files) if (Date.now() - Date.parse(f.slice(6, 10) + "-" + f.slice(10, 12) + "-" + f.slice(12, 14)) > 16 * 86400000) { try { fs.unlinkSync(path.join(TICK_DIR(), f)); } catch {} }
+        if (tot > 600e6) { tickOk = false; console.log("TICKS recorder stopped: files over 600 MB"); } }
+    } catch {} }
+}
+const normCdf = (z) => { const t = 1 / (1 + 0.2316419 * Math.abs(z)), d = 0.3989423 * Math.exp(-z * z / 2), p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return z > 0 ? 1 - p : p; };
+async function tickReport() {
+  const dir = TICK_DIR(), files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^ticks-\d{8}\.csv$/.test(f)).sort() : [], meta = new Map(), tk = new Map(); let lines = 0, t0 = Infinity, t1 = 0;
+  for (const f of files) for (const ln of fs.readFileSync(path.join(dir, f), "utf8").split("\n")) { lines++;
+    if (ln[0] === "M") { const p = ln.split(","); meta.set(p[2], { coin: p[1], close: +p[3] / 1000, target: p[4] === "" ? null : +p[4] }); }
+    else if (ln[0] === "T") { const p = ln.split(","), t = +p[1], m = meta.get(p[2]); if (!m || t < m.close - 400 || t > m.close + 1) continue; if (t < t0) t0 = t; if (t > t1) t1 = t; let a = tk.get(p[2]); if (!a) tk.set(p[2], a = []); a.push([t, p[3] === "" ? null : +p[3], p[4] === "" ? null : +p[4], +p[5]]); } }
+  const wins = []; for (const [tkr, a] of tk) { const m = meta.get(tkr); if (m.target == null || a.length < 120) continue; a.sort((x, y) => x[0] - y[0]); wins.push({ tkr, ...m, a }); }
+  console.log("TICKS-REPORT-COVERAGE " + JSON.stringify({ files: files.length, lines, windows: wins.length, days: Math.round((t1 - t0) / 864) / 100, medianTicks: wins.length ? wins.map((w) => w.a.length).sort((x, y) => x - y)[wins.length >> 1] : 0 }));
+  // who won each market, from Kalshi (a few at a time)
+  const res = {}; let idx = 0; await Promise.all([0, 1, 2, 3].map(async () => { while (idx < wins.length) { const w = wins[idx++]; if (w.close * 1000 > Date.now() - 20000) continue; for (let tr = 0; tr < 2 && !res[w.tkr]; tr++) { try { const j = await getJson(BASE + "/markets/" + encodeURIComponent(w.tkr)), r = j.market && j.market.result; if (r === "yes" || r === "no") res[w.tkr] = r; } catch {} await new Promise((r2) => setTimeout(r2, 150)); } } }));
+  const SECS = [45, 30, 20, 10, 5], THR = [3, 6, 10, 15], cells = {}, cal = {}, midT = t0 + (t1 - t0) / 2, byCoin = {};
+  for (const w of wins) { const r = res[w.tkr]; if (!r) continue; const won = r === "yes", a = w.a;
+    const rets = []; for (let i = 1; i < a.length; i++) if (a[i][0] <= w.close - 60 && a[i][0] - a[i - 1][0] <= 2 && a[i][3] > 0 && a[i - 1][3] > 0) rets.push(Math.log(a[i][3] / a[i - 1][3]) / Math.sqrt(a[i][0] - a[i - 1][0]));
+    if (rets.length < 60) continue; const mu = rets.reduce((x, y) => x + y, 0) / rets.length, sig = Math.sqrt(rets.reduce((x, y) => x + (y - mu) * (y - mu), 0) / rets.length) || 1e-6;
+    for (const s of SECS) { const cut = w.close - s; let k = -1; for (let i = a.length - 1; i >= 0; i--) if (a[i][0] <= cut) { k = i; break; } if (k < 0 || cut - a[k][0] > 2) continue;
+      const seg = a.filter((x) => x[0] >= w.close - 60 && x[0] <= cut); if (seg.length < 0.6 * (60 - s)) continue;
+      const A = seg.reduce((x, y) => x + y[3], 0) / seg.length, spot = a[k][3], rr = s / 60, E = A * (1 - rr) + spot * rr, sd = Math.max(1e-9 * spot, rr * spot * sig * Math.sqrt(s / 3)), fair = Math.min(0.999, Math.max(0.001, normCdf((E - w.target) / sd)));
+      const yes = a[k][1], no = a[k][2]; const half = w.close < midT ? "o" : "n";
+      if (s === 10) { const b = Math.min(9, Math.floor(fair * 10)), c = cal[b] || (cal[b] = { n: 0, yes: 0, fair: 0, ask: 0, na: 0 }); c.n++; if (won) c.yes++; c.fair += fair; if (yes != null) { c.ask += yes; c.na++; } }
+      for (const [side, ask, pf] of [["yes", yes, fair], ["no", no, 1 - fair]]) { if (ask == null || ask >= 98 || ask < 1) continue; const cost = ask + 1 + strat.feeC(ask + 1); const edge = pf * 100 - cost;
+        for (const th of THR) { if (edge < th) continue; const win = side === "yes" ? won : !won, pnl = ((win ? 100 : 0) - cost) / cost * 100, key = s + "|" + th, c = cells[key] || (cells[key] = { s, th, n: 0, w: 0, p: 0, e: 0, on: 0, op: 0, nn: 0, np: 0 }); c.n++; if (win) c.w++; c.p += pnl; c.e += edge; if (half === "o") { c.on++; c.op += pnl; } else { c.nn++; c.np += pnl; }
+          if (s === 10 && th === 6) { const b = byCoin[w.coin] || (byCoin[w.coin] = { n: 0, p: 0 }); b.n++; b.p += pnl; } } } } }
+  const r1 = (x) => Math.round(x * 10) / 10;
+  for (const c of Object.values(cells).sort((x, y) => x.s - y.s || x.th - y.th)) console.log("TICKS-REPORT-CELL " + JSON.stringify({ secsLeft: c.s, minEdge: c.th, bets: c.n, win: r1(c.w / c.n * 100), roi: r1(c.p / c.n), avgEdge: r1(c.e / c.n), firstHalf: c.on ? { n: c.on, roi: r1(c.op / c.on) } : null, secondHalf: c.nn ? { n: c.nn, roi: r1(c.np / c.nn) } : null }));
+  for (const b of Object.keys(cal).sort()) { const c = cal[b]; console.log("TICKS-REPORT-CAL10s " + JSON.stringify({ fairBucket: b * 10 + "-" + (b * 10 + 10), n: c.n, actualYes: r1(c.yes / c.n * 100), modelYes: r1(c.fair / c.n * 100), avgYesAsk: c.na ? r1(c.ask / c.na) : null })); }
+  console.log("TICKS-REPORT-COIN10s6 " + JSON.stringify(Object.fromEntries(Object.entries(byCoin).map(([k, v]) => [k, { n: v.n, roi: r1(v.p / v.n) }]))));
+  console.log("TICKS-REPORT done resolved=" + Object.keys(res).length + "/" + wins.length);
+}
+{ const REPORT_AT = Date.parse("2026-12-24T19:45:00-05:00"), flag = path.join(process.env.DATA_DIR || "./data", "tickreport-v1.done"); const iv = setInterval(() => { try { if (Date.now() < REPORT_AT || fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); tickReport().catch((e) => console.log("TICKS-REPORT failed " + e.message)); } catch {} }, 60000); if (iv.unref) iv.unref(); }
+app.get("/api/admin/ticks/report", users.requireOwner, wrap(async (_req, res) => { res.json({ started: true }); tickReport().catch((e) => console.log("TICKS-REPORT failed " + e.message)); })); // run the study on whatever has been recorded so far (results go to the log)
 // Cross-market gap: the 15-minute market against the hourly price ladder that closes at the same moment.
 const XM_SERIES = [["BTC", "KXBTC15M", "KXBTC"], ["ETH", "KXETH15M", "KXETH"]];
 const xmD = (v) => { const x = Number(v); return Number.isFinite(x) ? x * 100 : null; };
