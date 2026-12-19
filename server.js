@@ -1587,6 +1587,25 @@ const shAdd = (bot, why, legs, p, ask, closeAt) => { try { const L = shLoad(), k
 async function shSettle() { try { const L = shLoad(), now = Date.now(); let fetched = 0; for (const x of L) { if (x.done || now < x.closeAt + 90000) continue; const rs = []; for (const l of x.legs) { let r = shRes.get(l.ticker); if (!r && fetched < 6) { fetched++; try { r = ((await getJson(BASE + "/markets/" + encodeURIComponent(l.ticker))).market || {}).result; if (r === "yes" || r === "no") shRes.set(l.ticker, r); } catch {} } rs.push(r); } if (rs.every((r) => r === "yes" || r === "no")) { x.win = x.legs.every((l, i) => rs[i] === l.side); x.done = 1; shDirty = true; } else if (now > x.closeAt + 6 * 3600000) { x.done = 2; shDirty = true; } if (fetched >= 6) break; } if (shRes.size > 400) shRes.clear(); if (shDirty) { shDirty = false; fs.writeFileSync(SHADOW(), JSON.stringify(shLoad())); } } catch {} }
 { const t = setInterval(() => { shSettle(); }, 60000); if (t.unref) t.unref(); const t2 = setInterval(() => { try { const r = dayrule.shadowSummary(shLoad(), strat.feeC); if (r.settled) console.log("COMBOSHADOW-SUM " + JSON.stringify(r)); } catch {} }, 3600000); if (t2.unref) t2.unref(); }
 app.get("/api/admin/kcombo/shadow", users.requireOwner, (_req, res) => res.json(dayrule.shadowSummary(shLoad(), strat.feeC)));
+// Price check on skipped low-chance combos: asks Kalshi's market makers what they would charge and stores it next to the combo's later result. It never accepts a quote and places no orders.
+const lqQueue = [], lqSeen = new Set(), lqPer = new Map(), lqStat = { quoted: 0, none: 0, err: 0, extraSum: 0 };
+function lqEnqueue(bot, legs, closeAt) {
+  const k = closeAt + "|" + legs.map((l) => l.ticker + l.side).sort().join(","); if (lqSeen.has(k)) return; lqSeen.add(k);
+  if (lqSeen.size > 3000) { let i = 0; for (const x of lqSeen) { lqSeen.delete(x); if (++i > 1500) break; } }
+  const n = lqPer.get(closeAt) || 0; if (n >= 4) return; lqPer.set(closeAt, n + 1); if (lqPer.size > 50) lqPer.delete(lqPer.keys().next().value);
+  lqQueue.push({ uid: bot.uid, botId: bot.id, botName: bot.name, closeAt, legs: legs.map((l) => ({ coin: l.coin, side: l.side, ticker: l.ticker })), key: bot.id + "|" + closeAt + "|" + legs.map((l) => l.ticker + l.side).join(",") });
+  if (lqQueue.length > 30) lqQueue.splice(0, lqQueue.length - 30);
+}
+async function lqDrain() {
+  try {
+    const now = Date.now(); while (lqQueue.length && lqQueue[0].closeAt - now < 120000) lqQueue.shift(); if (!lqQueue.length) return;
+    const it = lqQueue[0]; for (const [, v] of comboPending) if (v.uid === it.uid) return; // never step on a price the person is looking at
+    lqQueue.shift(); const row = shLoad().find((x) => x.k === it.key); if (!row || row.ask) return;
+    try { const q = await comboDoQuote(it.uid, it.legs.map((l) => ({ coin: l.coin, side: l.side })), 5); row.ask = q.askCents; row.mult = q.multCents; shDirty = true; lqStat.quoted++; lqStat.extraSum += q.extraPct; comboPending.delete(q.token); try { await comboSend(it.uid)("DELETE", "/communications/rfqs/" + encodeURIComponent(q.token)); } catch {} }
+    catch (e) { if (/No market maker/.test(String(e.message))) { row.nq = 1; lqStat.none++; } else lqStat.err++; shDirty = true; }
+  } catch {}
+}
+{ const t = setInterval(() => { if (lqStat.quoted + lqStat.none + lqStat.err) console.log("COMBOLOW-STAT " + JSON.stringify({ quoted: lqStat.quoted, noQuote: lqStat.none, errors: lqStat.err, avgExtraPct: lqStat.quoted ? Math.round(lqStat.extraSum / lqStat.quoted * 10) / 10 : null })); }, 3600000); if (t.unref) t.unref(); }
 async function cbTick() {
   if (cbBusy) return; cbBusy = true;
   try {
@@ -1609,7 +1628,7 @@ async function cbTick() {
         if (bot.mode === "paper") { const c = p * (1 + R.markup / 100) + 1; if (!(c >= 1 && c < 99)) continue; bot.bets.push({ t: now, closeAt: key * 1000, legs, p: Math.round(p * 10) / 10, cost: Math.round((c + strat.feeC(c)) * 100) / 100, stake: R.bet, mode: "paper", status: "open" }); continue; }
         try {
           const rk = cbRisk(), lt = cbLiveToday(), stake = Math.min(R.bet, rk.perBetCap);
-          if (p < rk.minCombo) { why(bot, "lowChance"); shAdd(bot, "lowChance", legs, p, null, key * 1000); continue; }
+          if (p < rk.minCombo) { why(bot, "lowChance"); shAdd(bot, "lowChance", legs, p, null, key * 1000); lqEnqueue(bot, legs, key * 1000); continue; }
           if (lt.halt) { why(bot, "stoppedForDay"); continue; }
           if (lt.open + stake > rk.maxOpen) { why(bot, "maxOpen"); continue; }
           if ((bot.spent[day] || 0) + stake > bot.dailyCap) { why(bot, "dailyCap"); continue; }
@@ -1623,6 +1642,7 @@ async function cbTick() {
       if (retry) { bot.tries = bot.tries || {}; bot.tries[key] = (bot.tries[key] || 0) + 1; if (bot.tries[key] < 3) delete bot.fired[key]; for (const k of Object.keys(bot.tries)) if (Number(k) < key - 7200) delete bot.tries[k]; }
       if (bot.bets.length > 400) bot.bets = bot.bets.slice(-300); touched = true;
     }
+    await lqDrain(); // read-only price check of skipped low-chance combos (one per tick, never bought)
     if (touched) cbSave();
   } catch (e) { console.log("COMBO-BOT tick " + String(e.message || e).slice(0, 160)); }
   cbBusy = false;
