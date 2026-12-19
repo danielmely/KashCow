@@ -1212,7 +1212,7 @@ async function lbLiveTick(now = Date.now(), sendFor = comboSend, results = botRe
         if (o.status === "posting") {
           const lt = lbLiveToday(L, now), cost = o.lim + strat.feeC(o.lim) * (R.mfee / 100), stake = Math.min(R.bet, rk.perBetCap), n = Math.max(1, Math.floor(stake * 100 / cost));
           const skip = (why) => { o.status = "skipped"; o.why = why; chg = true; };
-          if (!b.on) { skip("off"); continue; } if (lt.pnl <= -rk.dailyLoss) { skip("dailyLossLimit"); continue; } if (lt.open + n * o.lim / 100 > rk.maxOpen) { skip("maxOpen"); continue; } if (expMs < now + 8000) { skip("tooLate"); continue; }
+          if (!b.on) { skip("off"); continue; } if (lt.pnl <= -rk.dailyLoss) { skip("dailyLossLimit"); continue; } if (dsHitToday()) { skip("dailyProfitStop"); continue; } if (lt.open + n * o.lim / 100 > rk.maxOpen) { skip("maxOpen"); continue; } if (expMs < now + 8000) { skip("tooLate"); continue; }
           const price = o.side === "yes" ? o.lim : 100 - o.lim, body = { ticker: o.ticker, client_order_id: ("kc_lim_" + o.ticker + "_" + o.side).slice(0, 64), side: o.side === "yes" ? "bid" : "ask", count: String(n), price: (price / 100).toFixed(2), time_in_force: "good_till_canceled", expiration_time: Math.floor(expMs / 1000), post_only: true, self_trade_prevention_type: "taker_at_cross" };
           o.status = "resting"; o.n = n; chg = true; // mark first so a slow reply is never posted twice
           try { const r = (await send("POST", "/portfolio/events/orders", body)) || {}; o.orderId = r.order_id; o.postedAt = now; o.filledN = Number(r.fill_count) || 0; console.log("LIMIT-BOT posted " + JSON.stringify({ bot: b.name, ticker: o.ticker, side: o.side, lim: o.lim, n })); }
@@ -1537,7 +1537,29 @@ const CRISK_FILE = () => path.join(process.env.DATA_DIR || "./data", "combo-risk
 let crisk = null; const etDay = (t) => new Date(t || Date.now()).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 const cbRisk = () => { if (!crisk) { try { crisk = JSON.parse(fs.readFileSync(CRISK_FILE(), "utf8")); } catch { crisk = {}; } crisk = { perBetCap: 5, maxOpen: 25, dailyLoss: 20, profitGoal: 0, minCombo: 70, maxPrice: 0, ...crisk }; } return crisk; };
 const cbRiskSave = () => { try { fs.writeFileSync(CRISK_FILE(), JSON.stringify(crisk)); } catch {} };
-const cbLiveToday = () => { let pnl = 0, open = 0, n = 0; const d = etDay(); for (const b of cbLoad()) for (const x of b.bets) { if (x.mode !== "live") continue; if (x.status === "open") open += x.cost || 0; if (x.status === "done" && etDay(x.closeAt) === d) { pnl += x.pnl || 0; n++; } } const rk = cbRisk(); return { pnl: Math.round(pnl * 100) / 100, open: Math.round(open * 100) / 100, n, halt: rk.dailyLoss > 0 && pnl <= -rk.dailyLoss ? "loss" : rk.profitGoal > 0 && pnl >= rk.profitGoal ? "profit" : "" }; };
+// Combined daily profit stop: one dollar target for the owner's real stack bots and real combo bots together (today's settled profit minus losses). Once reached, every bot stops placing bets until tomorrow (ET). Raising or clearing the target resumes them.
+const DAYSTOP_FILE = () => path.join(process.env.DATA_DIR || "./data", "day-stop.json");
+let dayStop = null; const dsLoad = () => { if (!dayStop) { try { dayStop = JSON.parse(fs.readFileSync(DAYSTOP_FILE(), "utf8")); } catch { dayStop = {}; } if (!dayStop || typeof dayStop !== "object") dayStop = {}; } return dayStop; };
+const dsSave = () => { try { fs.writeFileSync(DAYSTOP_FILE(), JSON.stringify(dsLoad())); } catch {} };
+const dsHitToday = () => { const d = dsLoad(); return !!(d.target > 0 && d.hit && d.hit.day === etDay()); };
+const dsOwner = () => { const o = users.userList().find((u) => users.isOwner(u.uid)); return o ? o.uid : null; };
+async function dsToday() { let stack = 0; const ow = dsOwner(); if (ow) { try { const p = await liveFor(ow).pnl(40000); if (p && Number.isFinite(p.day)) stack = p.day; } catch {} } const combo = cbLiveToday().pnl; return { stack: Math.round(stack * 100) / 100, combo, combined: Math.round((stack + combo) * 100) / 100 }; }
+let dsBusy = false;
+async function dsCheck() {
+  if (dsBusy) return; dsBusy = true;
+  try {
+    const d = dsLoad(), ow = dsOwner(); if (!ow) return; const L = liveFor(ow);
+    if (!(d.target > 0)) { if (d.hit) { d.hit = null; dsSave(); try { L.setDayStop(false); } catch {} } return; }
+    const t = await dsToday(), day = etDay();
+    if (d.hit && d.hit.day !== day) { d.hit = null; dsSave(); try { L.setDayStop(false); } catch {} } // a new day starts fresh
+    if (d.hit && d.hit.target !== d.target && t.combined < d.target) { d.hit = null; dsSave(); try { L.setDayStop(false); } catch {} console.log("DAYSTOP resumed: target raised above today's profit"); return; }
+    if (!d.hit && t.combined >= d.target) { d.hit = { day, at: Date.now(), combined: t.combined, target: d.target }; dsSave(); try { L.setDayStop(true); } catch {} console.log("DAYSTOP hit " + JSON.stringify({ target: d.target, ...t })); }
+  } catch {} finally { dsBusy = false; }
+}
+{ const t = setInterval(() => { dsCheck(); }, 10000); if (t.unref) t.unref(); }
+app.get("/api/admin/daystop", users.requireOwner, wrap(async (_req, res) => { const d = dsLoad(); res.json({ target: d.target || 0, hit: dsHitToday() ? d.hit : null, today: await dsToday() }); }));
+app.post("/api/admin/daystop", users.requireOwner, wrap(async (req, res) => { const d = dsLoad(), v = Number((req.body || {}).target); d.target = Number.isFinite(v) && v > 0 ? Math.min(1e7, Math.round(v * 100) / 100) : 0; dsSave(); await dsCheck(); const t = await dsToday(); res.json({ target: d.target, hit: dsHitToday() ? d.hit : null, today: t }); }));
+const cbLiveToday = () => { let pnl = 0, open = 0, n = 0; const d = etDay(); for (const b of cbLoad()) for (const x of b.bets) { if (x.mode !== "live") continue; if (x.status === "open") open += x.cost || 0; if (x.status === "done" && etDay(x.closeAt) === d) { pnl += x.pnl || 0; n++; } } const rk = cbRisk(); return { pnl: Math.round(pnl * 100) / 100, open: Math.round(open * 100) / 100, n, halt: rk.dailyLoss > 0 && pnl <= -rk.dailyLoss ? "loss" : dsHitToday() ? "profit" : rk.profitGoal > 0 && pnl >= rk.profitGoal ? "profit" : "" }; };
 app.get("/api/admin/kcombo/risk", users.requireOwner, (_req, res) => res.json({ risk: cbRisk(), today: cbLiveToday(), on: cbLoad().filter((b) => b.mode === "live" && b.on).length }));
 app.post("/api/admin/kcombo/risk", users.requireOwner, wrap(async (req, res) => {
   const b = req.body || {}, rk = cbRisk();

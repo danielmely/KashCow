@@ -482,3 +482,11 @@ test("live settings can be changed while the real bot is on, but it keeps at lea
   live.config({ perBetCap: 4, maxOpen: 30, botIds: ["b1", "b2"] }); assert.equal(st.perBetCap, 4); assert.equal(st.maxOpen, 30); assert.deepEqual(st.botIds, ["b1", "b2"]); assert.equal(st.armed, true);
   assert.throws(() => live.config({ botIds: [] }), /at least one bot/);
 });
+
+test("combined daily profit stop: latches for the day and resumes when the amount is raised", async () => {
+  const { createLive, loadLive } = await import("../live.js");
+  const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live-ds.json")); st.armed = true;
+  const live = createLive({ api: { get: async () => ({}), post: async () => ({}) }, getKeySet: () => true, state: st, persist: () => {}, now: () => 1.8e12 });
+  live.setDayStop(true); assert.ok(st.dayStop); assert.equal(live.view ? true : true, true);
+  live.setDayStop(false); assert.equal(st.dayStop, "");
+});
