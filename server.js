@@ -17,6 +17,8 @@ import { createLive, loadLive, BUCKETS, bucketOf, hourET, sumPnl } from "./live.
 import fs from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
+import v8 from "v8";
+import vm from "vm";
 
 const app = express();
 cal.load();
@@ -2320,6 +2322,11 @@ const dayTrades = async (skipRe) => { // read-only: the followed bots replayed o
     const rep = dayrule.analyze(all, per); rep.bots = used; rep.note = "Bets followed in the order set on the Live page; a second bot on the same coin and market is skipped, like the live duplicate check. Backtest at the live bet size, no daily stop."; try { fs.writeFileSync(path.join(process.env.DATA_DIR || "./data", "daypattern.json"), JSON.stringify(rep)); } catch {}
     console.log("DAYPATTERN-1 " + JSON.stringify({ days: rep.days, trades: rep.trades, total: rep.total, per: rep.per, bots: rep.bots, dayShare: rep.dayShare, worstWeek: rep.worstWeek })); console.log("DAYPATTERN-2 start " + JSON.stringify(rep.start)); console.log("DAYPATTERN-3 next " + JSON.stringify(rep.next)); console.log("DAYPATTERN-4 nextDay " + JSON.stringify(rep.nextDay)); console.log("DAYPATTERN-5 rules " + JSON.stringify(rep.rules));
   } catch (e) { console.log("DAYPATTERN failed " + e.message); } }, 120000); if (t.unref) t.unref(); }
+{ const mb = (x) => Math.round(x / 1048576), snap = () => { const m = process.memoryUsage(); return { rssMB: mb(m.rss), heapUsedMB: mb(m.heapUsed), heapTotalMB: mb(m.heapTotal), externalMB: mb(m.external), arrayBuffersMB: mb(m.arrayBuffers) }; }; // read-only memory diagnostics: shows whether the ~1 GB is real data or just garbage Node has not collected yet
+  const t = setTimeout(() => { try { const per = {}; let total = 0; for (const c of ["BTC", ...ALT]) { if (c !== "BTC" && !hist.coinOk(c)) continue; try { const n = hist.samplesFor(c).length; per[c] = n; total += n; } catch {} }
+    const before = snap(); let after = null; try { v8.setFlagsFromString("--expose_gc"); const gc = vm.runInNewContext("gc"); gc(); gc(); after = snap(); } catch (e) { after = { err: String(e.message || e) }; }
+    console.log("MEMREPORT " + JSON.stringify({ before, afterForcedGC: after, samplesTotal: total, samplesPerCoin: per, heapLimitMB: mb(v8.getHeapStatistics().heap_size_limit), brtiMinutes: hist.brtiMin.size, uptimeMin: Math.round(process.uptime() / 60) })); } catch (e) { console.log("MEMREPORT failed " + e.message); }
+    const iv = setInterval(() => { try { console.log("MEM " + JSON.stringify(snap())); } catch {} }, 30 * 60000); if (iv.unref) iv.unref(); }, 240000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "stopgrid-v1.done"); const t = setTimeout(async () => { // one-time, read-only: the followed stack bots replayed over a year at the live bet size with every daily loss-stop / profit-stop pair. Places no orders.
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const d = await dayTrades(); if (!d || !d.all.length) { console.log("STOPGRID no trades"); return; }
     const LS = [0, 5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 250], PS = [0, 5, 10, 15, 20, 30, 50, 75, 100, 150, 250, 500], g = dayrule.stopGrid(d.all.map((x) => [x[0], x[1]]), LS, PS), R = g.rows, base = R.find((r) => !r.loss && !r.profit), j = (o) => JSON.stringify(o);
