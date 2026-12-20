@@ -119,3 +119,14 @@ export function pauseFlag({ realBets, realRoi, bt30, bt30n }) {
   if (realBets >= 20 && realRoi != null && realRoi < 0 && r30 != null && r30 < 0) return "Losing in real bets (" + (Math.round(realRoi * 10) / 10) + "% over " + realBets + ") and in the last 30 days of the back test (" + (Math.round(r30 * 10) / 10) + "%).";
   return null;
 }
+// Daily stop grid: replay the same trades with a stop loss and/or a profit stop for each Eastern day (0 = off). A stop trips once the day's settled
+// total reaches it; the rest of that day's trades are skipped. trades: [[closeSeconds, pnlDollars], ...]
+export function stopGrid(trades, losses, profits) {
+  const days = byDay(trades), n = days.length, cut = Math.floor(n * 2 / 3), cell = (L, P, from, to) => {
+    let tot = 0, worstDay = 0, stopped = 0, eq = 0, peak = 0, dd = 0, used = 0;
+    for (let i = from; i < to; i++) { let d = 0, hit = false; for (const [, p] of days[i].tr) { if (hit) break; d += p; if ((L && d <= -L) || (P && d >= P)) hit = true; } tot += d; used++; if (hit) stopped++; if (d < worstDay) worstDay = d; eq += d; if (eq > peak) peak = eq; if (peak - eq > dd) dd = peak - eq; }
+    return { total: r2(tot), avgDay: used ? r2(tot / used) : 0, worstDay: r2(worstDay), maxDrawdown: r2(dd), stoppedDays: stopped, days: used };
+  };
+  const rows = []; for (const L of losses) for (const P of profits) rows.push({ loss: L, profit: P, all: cell(L, P, 0, n), older: cell(L, P, 0, cut), newer: cell(L, P, cut, n) });
+  return { days: n, olderDays: cut, newerDays: n - cut, rows };
+}
