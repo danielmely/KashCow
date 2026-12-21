@@ -166,3 +166,35 @@ export function botGrid(trades, per, Ks = [10, 20, 30, 50], Ts = [1, 2, 3], ups 
   for (const up of [1.25, 1.5, 2]) for (const dn of [0, 0.5, 0.75, 1]) { const sc = []; let staked = 0, cnt = 0; for (const x of t) { if (etDay(x[0]) < cutDay) continue; const tr = tier.get(x[6]), m = tr === "top" ? up : tr === "bottom" ? dn : 1; sc.push([x[0], x[1] * m]); staked += m; cnt++; } const tot = sum(sc.map((y) => y[1])), avg = staked / Math.max(1, cnt), fl = sum(t.filter((x) => etDay(x[0]) >= cutDay).map((x) => x[1])); walk.push({ up, bottom: dn, newestThird: r2(tot), flat: r2(fl), avgSize: r2(avg), timing: r2(tot - avg * fl) }); }
   return { days: n, trades: t.length, bots: byBot.size, flatTotal: r2(flat), rolling, walk, persistCorr: persist == null ? null : r2(persist), scoredBots: ok.length, tiers: ok.map((b) => ({ id: b.id, tier: tier.get(b.id), oldN: b.oldN, oldWin: b.oldWin, oldPnl: b.oldPnl, oldDD: b.oldDD, newN: b.newN, newPnl: b.newPnl })) };
 }
+// ---- Shared by the drawdown and price sizing studies. m = one size multiplier per bet (same order as the sorted bets).
+function sizingPrep(trades) {
+  const t = trades.filter((x) => Number.isFinite(x[1])).sort((a, b) => a[0] - b[0]), days = byDay(t.map((x) => [x[0], x[1]])), n = days.length, cutDay = days[Math.floor(n * 2 / 3)] ? days[Math.floor(n * 2 / 3)].day : 1e9, flat = sum(t.map((x) => x[1]));
+  const flatOld = sum(t.filter((x) => etDay(x[0]) < cutDay).map((x) => x[1]));
+  const score = (m, extra) => { const sc = t.map((x, i) => [x[0], x[1] * m[i]]), d = byDay(sc), dp = d.map((x) => sum(x.tr.map((y) => y[1]))), avg = mean(m); let eq = 0, pk = 0, dd = 0, o = 0, nw = 0; d.forEach((x, i) => { eq += dp[i]; if (eq > pk) pk = eq; if (pk - eq > dd) dd = pk - eq; if (x.day < cutDay) o += dp[i]; else nw += dp[i]; }); const tot = sum(dp);
+    return { ...extra, total: r2(tot), avgSize: r2(avg), maxDD: r2(dd), worstDay: r2(Math.min(0, ...dp)), older: r2(o), newer: r2(nw), timing: r2(tot - avg * flat), timingOld: r2(o - avg * flatOld), timingNew: r2(nw - avg * (flat - flatOld)) }; };
+  return { t, n, cutDay, flat, flatOld, score };
+}
+// Drawdown sizing: when the (flat-size) record is down D bets from its peak, bet m times normal until it recovers to within R of that. peakWin = how far back the peak counts (days, 0 = whole year).
+// Bets in the same 15-minute window share a size and the signal only uses earlier windows.
+export function ddGrid(trades, per, Ds = [3, 5, 10, 20], ms = [0, 0.25, 0.5, 0.75], Rs = [0, 0.5], wins = [0, 14, 7]) {
+  const P = sizingPrep(trades), t = P.t, rows = [];
+  for (const W of wins) for (const D of Ds) for (const R of Rs) for (const m of ms) {
+    const mult = new Array(t.length).fill(1); let eq = 0, off = false, cutBets = 0, runMax = 0; const hist = []; // [time, equity after]
+    for (let i = 0; i < t.length;) { let j = i; while (j < t.length && t[j][0] === t[i][0]) j++;
+      let pk = eq; if (W > 0) { for (let k = hist.length - 1; k >= 0 && hist[k][0] >= t[i][0] - W * 86400; k--) if (hist[k][1] > pk) pk = hist[k][1]; } else pk = Math.max(runMax, eq);
+      const dd = (pk - eq) / per; if (!off && dd >= D) off = true; else if (off && dd <= R * D) off = false;
+      for (let k = i; k < j; k++) { mult[k] = off ? m : 1; if (off) cutBets++; } for (let k = i; k < j; k++) eq += t[k][1]; if (eq > runMax) runMax = eq; hist.push([t[i][0], eq]); i = j; }
+    rows.push(P.score(mult, { peakDays: W, downBets: D, resumeAt: R, cutTo: m, pctBetsCut: r2(cutBets / Math.max(1, t.length) * 100) })); }
+  return { days: P.n, trades: t.length, flatTotal: r2(P.flat), flatRow: P.score(new Array(t.length).fill(1), { rule: 'flat' }), rows };
+}
+// Entry-price sizing: size by the entry price range. bucketOf/BUCKETS come from the app (cents ranges). Trades: [closeSeconds, pnl$, entryCents, ...].
+export function priceGrid(trades, per, bucketOf, BUCKETS) {
+  const P = sizingPrep(trades.filter((x) => Number.isFinite(x[2]))), t = P.t, bk = t.map((x) => bucketOf(Math.round(x[2])));
+  const stat = BUCKETS.map(([lo, hi, name], b) => { const idx = t.map((x, i) => i).filter((i) => bk[i] === b), o = idx.filter((i) => etDay(t[i][0]) < P.cutDay), nw = idx.filter((i) => etDay(t[i][0]) >= P.cutDay), pb = (a) => (a.length ? sum(a.map((i) => t[i][1])) / a.length : 0); let eq = 0, pk = 0, dd = 0; for (const i of idx) { eq += t[i][1]; if (eq > pk) pk = eq; if (pk - eq > dd) dd = pk - eq; }
+    return { range: name, b, bets: idx.length, win: idx.length ? r2(idx.filter((i) => t[i][1] > 0).length / idx.length * 100) : null, perBet: r2(pb(idx)), total: r2(sum(idx.map((i) => t[i][1]))), maxDD: r2(dd), oldN: o.length, oldPerBet: r2(pb(o)), newN: nw.length, newPerBet: r2(pb(nw)) }; });
+  const ok = stat.filter((s) => s.oldN >= 40 && s.newN >= 15).sort((a, b) => b.oldPerBet - a.oldPerBet), third = Math.max(1, Math.floor(ok.length / 3)), tier = new Map(); ok.forEach((s, i) => tier.set(s.b, i < third ? "top" : i >= ok.length - third ? "bottom" : "mid"));
+  const persist = ok.length >= 4 ? corr(ok.map((s) => s.oldPerBet), ok.map((s) => s.newPerBet)) : null, walk = [], nT = t.filter((x) => etDay(x[0]) >= P.cutDay).reduce((a, x) => a + x[1], 0);
+  for (const up of [1.25, 1.5, 2]) for (const dn of [0, 0.5, 0.75, 1]) { const m = t.map((x, i) => (etDay(x[0]) < P.cutDay ? 1 : tier.get(bk[i]) === "top" ? up : tier.get(bk[i]) === "bottom" ? dn : 1)), nm = m.filter((_, i) => etDay(t[i][0]) >= P.cutDay), avg = mean(nm), tot = t.reduce((a, x, i) => a + (etDay(x[0]) >= P.cutDay ? x[1] * m[i] : 0), 0); walk.push({ top: up, bottom: dn, newestThird: r2(tot), flat: r2(nT), avgSize: r2(avg), timing: r2(tot - avg * nT) }); }
+  const rolling = []; for (const K of [30, 50, 100]) for (const T of [1, 2]) for (const up of [1.5, 2]) for (const dn of [0.5, 1]) { const m = new Array(t.length).fill(1), pasts = BUCKETS.map(() => []); for (let i = 0; i < t.length; i++) { const b = bk[i]; if (b < 0) continue; const arr = pasts[b]; let rs = 0; for (let j = Math.max(0, arr.length - K); j < arr.length; j++) if (arr[j][0] < t[i][0]) rs += arr[j][1]; m[i] = rs >= T * per ? up : rs <= -T * per ? dn : 1; arr.push([t[i][0], t[i][1]]); } rolling.push(P.score(m, { K, T, up, down: dn })); }
+  return { days: P.n, trades: t.length, flatTotal: r2(P.flat), flatRow: P.score(new Array(t.length).fill(1), { rule: 'flat' }), stat, scoredBuckets: ok.length, persistCorr: persist == null ? null : r2(persist), tiers: ok.map((s) => ({ range: s.range, tier: tier.get(s.b), oldPerBet: s.oldPerBet, newPerBet: s.newPerBet, oldN: s.oldN, newN: s.newN })), walk, rolling };
+}

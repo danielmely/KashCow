@@ -2329,6 +2329,20 @@ const dayTrades = async (skipRe) => { // read-only: the followed bots replayed o
     const before = snap(); let after = null; try { v8.setFlagsFromString("--expose_gc"); const gc = vm.runInNewContext("gc"); gc(); gc(); after = snap(); } catch (e) { after = { err: String(e.message || e) }; }
     console.log("MEMREPORT " + JSON.stringify({ before, afterForcedGC: after, samplesTotal: total, samplesPerCoin: per, heapLimitMB: mb(v8.getHeapStatistics().heap_size_limit), brtiMinutes: hist.brtiMin.size, uptimeMin: Math.round(process.uptime() / 60) })); } catch (e) { console.log("MEMREPORT failed " + e.message); }
     const iv = setInterval(() => { try { console.log("MEM " + JSON.stringify(snap())); } catch {} }, 30 * 60000); if (iv.unref) iv.unref(); }, 240000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "ddprice-v1.done"); const t = setTimeout(async () => { // one-time, read-only: sizing by drawdown and sizing by entry price, on the followed bots replayed over a year. Places no orders.
+  try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const d = await dayTrades(); if (!d || !d.all.length) { console.log("DDPRICE no trades"); return; }
+    const j = (o) => JSON.stringify(o), both = (r) => Math.min(r.timingOld, r.timingNew), G = dayrule.ddGrid(d.all.map((x) => [x[0], x[1]]), d.per), Pz = dayrule.priceGrid(d.all, d.per, bucketOf, BUCKETS);
+    console.log("DD-0 " + j({ per: d.per, trades: G.trades, days: G.days, flat: G.flatRow, note: "backtest at the live bet size, no fees or slippage; timing = what the rule made beyond betting its average size all the time" }));
+    G.rows.slice().sort((a, b) => both(b) - both(a)).slice(0, 8).forEach((r, i) => console.log("DD-TOP-" + (i + 1) + " " + j(r)));
+    G.rows.filter((r) => r.total >= G.flatRow.total * 0.9).sort((a, b) => a.maxDD - b.maxDD).slice(0, 5).forEach((r, i) => console.log("DD-SAFE-" + (i + 1) + " (keeps 90%+ of flat profit, lowest drawdown) " + j(r)));
+    for (const D of [3, 5, 10, 20]) { const r = G.rows.find((x) => x.peakDays === 0 && x.downBets === D && x.cutTo === 0.5 && x.resumeAt === 0.5); console.log("DD-STD-" + D + " (half size, whole-year peak) " + j(r)); }
+    console.log("DD-LUCK " + j({ cells: G.rows.length, timingPositiveBothHalves: G.rows.filter((x) => x.timingOld > 0 && x.timingNew > 0).length, avgTiming: Math.round(G.rows.reduce((a, x) => a + x.timing, 0) / G.rows.length * 100) / 100 }));
+    console.log("PRICE-0 " + j({ trades: Pz.trades, flat: Pz.flatRow, scoredBuckets: Pz.scoredBuckets, persistCorrOldVsNewPerBet: Pz.persistCorr, note: "persist corr near 0 = a price range's past record does not predict its future" }));
+    Pz.stat.forEach((s) => console.log("PRICE-BUCKET " + j(s))); Pz.tiers.forEach((s) => console.log("PRICE-TIER " + j(s))); Pz.walk.forEach((s) => console.log("PRICE-WALK " + j(s)));
+    Pz.rolling.slice().sort((a, b) => both(b) - both(a)).slice(0, 6).forEach((r, i) => console.log("PRICE-ROLL-TOP-" + (i + 1) + " " + j(r)));
+    console.log("PRICE-ROLL-LUCK " + j({ cells: Pz.rolling.length, timingPositiveBothHalves: Pz.rolling.filter((x) => x.timingOld > 0 && x.timingNew > 0).length, avgTiming: Math.round(Pz.rolling.reduce((a, x) => a + x.timing, 0) / Pz.rolling.length * 100) / 100 }));
+    console.log("DDPRICE-DONE");
+  } catch (e) { console.log("DDPRICE failed " + e.message); } }, 90000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "adaptsize-v1.done"); const t = setTimeout(async () => { // one-time, read-only: Adaptive Sizing looked at by how many past bets it uses (5-50) and by each bot's own record. Places no orders.
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const d = await dayTrades(); if (!d || !d.all.length) { console.log("ADAPT no trades"); return; }
     const j = (o) => JSON.stringify(o), A = dayrule.adaptGrid(d.all.map((x) => [x[0], x[1]]), d.per), B = dayrule.botGrid(d.all, d.per), both = (r) => Math.min(r.timingOld, r.timingNew);
