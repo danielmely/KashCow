@@ -37,6 +37,16 @@ export function adaptiveMult(last20, base) {
   return { mult: m, last20 };
 }
 export const ADAPT_MAX = 1.5;
+// Drawdown Pause (admin option): drawdown = how far the last year's running profit sits below its highest point, in bets. Pause at 5 bets down; resume once back within half of that. pairs: [timeMs, profit$].
+export const DD_BETS = 5, DD_RESUME = 0.5;
+export function ddBetsOf(pairs, nowMs, base) {
+  const b = Math.max(1, Number(base) || 1), from = nowMs - 365 * 86400000, a = pairs.filter((x) => x[0] >= from && Number.isFinite(x[1])).sort((x, y) => x[0] - y[0]);
+  let eq = 0, pk = 0; for (const x of a) { eq += x[1]; if (eq > pk) pk = eq; }
+  return (pk - eq) / b;
+}
+export function ddPauseNext(paused, ddBets) { return !paused ? ddBets >= DD_BETS : !(ddBets <= DD_RESUME * DD_BETS); }
+// What a skipped bet would have made at the normal size (fee included), once its market has settled.
+export function shadowPnl(cents, won, base, fee) { const c = Math.round(cents) + fee; return won ? base * (100 - c) / c : -base; }
 export function loadLive(file = FILE()) { try { return { ...fresh(), ...JSON.parse(fs.readFileSync(file, "utf8")) }; } catch { return fresh(); } }
 const clamp = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 const cents = (x) => Math.round(Number(x) * 100);
@@ -167,6 +177,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
       if (S.dailyLossLimit > 0 && loss >= S.dailyLossLimit * 100) return disarm(`daily loss limit reached ($${(loss / 100).toFixed(2)} down today)`), { skipped: "daily loss limit" };
       if (S.profitOn && S.profitGoal > 0) { try { if (await profitCheck()) return { skipped: "profit goal reached" }; } catch {} }
       if (S.dayStop && S.dayStop === dayKey(now())) return { skipped: "daily profit stop" }; // account-wide combined profit stop (set by the server for today)
+      if (S.ddPause && S.ddPaused) { (S.ddShadow ||= []).push({ ticker: e.ticker, side: e.side, c: Math.round(e.ask), close: e.close, t: now() }); if (S.ddShadow.length > 400) S.ddShadow.splice(0, S.ddShadow.length - 400); return { skipped: "drawdown pause" }; } // admin option: sit out while the bots are well below their recent high; the skipped bets are still scored so the pause can end
       const slip = clamp(S.slip, 0, 25, 2); const limit = Math.min(99, Math.round(e.ask) + slip);
       let cap = S.perBetCap * 100, adaptM = 1;
       if (e.capUsd > 0) cap = Math.min(e.capUsd * 100, HARD.perBetCap * 100); // copy trading: a fixed dollar amount, never above the platform per-bet ceiling
@@ -261,6 +272,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
     if (c.depthCap !== undefined) S.depthCap = !!c.depthCap;
     if (c.maxPxOn !== undefined) S.maxPx = c.maxPxOn ? 95 : 0;
     if (c.adaptive !== undefined) { S.adaptive = !!c.adaptive; if (!S.adaptive) S.adaptMult = 1; }
+    if (c.ddPause !== undefined) { S.ddPause = !!c.ddPause; if (!S.ddPause) { S.ddPaused = false; S.ddShadow = []; } }
     if (c.needEdge !== undefined) S.needEdge = !!c.needEdge;
     if (c.maxSell !== undefined) S.maxSell = !!c.maxSell;
     if (c.flipGuard !== undefined) S.flipGuard = [0.25, 0.5, 1].includes(Number(c.flipGuard)) ? Number(c.flipGuard) : 0;
@@ -365,9 +377,22 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
       }
     } catch {} finally { flipBusy = false; }
   }
+  async function ddCheck() { // score skipped bets once their markets settle, then decide whether the pause is on
+    await pnl(60000); const base = S.perBetCap, keep = [];
+    for (const x of S.ddShadow || []) {
+      if (!(now() > (x.close || 0) + 90000)) { keep.push(x); continue; }
+      try { const mk = ((await api.get("/markets/" + encodeURIComponent(x.ticker))) || {}).market || {}, r = String(mk.result || "");
+        if (r === "yes" || r === "no") (S.ddAdj ||= []).push([x.close, shadowPnl(x.c, r === x.side, base, feeC(x.c))]); else if (now() < (x.close || 0) + 6 * 3600000) keep.push(x); } catch { keep.push(x); }
+    }
+    S.ddShadow = keep; if (S.ddAdj && S.ddAdj.length > 800) S.ddAdj.splice(0, S.ddAdj.length - 800);
+    const dd = ddBetsOf([...ddPairs, ...(S.ddAdj || [])], now(), base), nx = ddPauseNext(!!S.ddPaused, dd);
+    S.ddNow = Math.round(dd * 10) / 10;
+    if (nx !== !!S.ddPaused) { S.ddPaused = nx; ev(nx ? `Drawdown Pause on: the bots are ${dd.toFixed(1)} bets below their high. No new bets until they recover.` : `Drawdown Pause off: back within ${(DD_BETS * DD_RESUME).toFixed(1)} bets of the high. Betting again.`); } else save();
+  }
   async function tick() { // called every few seconds by the server
     try { await settleCheck(); } catch {}
     if (S.armed && S.adaptive) { try { const v = await pnl(60000), am = adaptiveMult(v.last20, S.perBetCap); if (am.mult !== (S.adaptMult || 1)) { S.adaptMult = am.mult; ev(`Adaptive Sizing: bets are now ${am.mult}× ($${(S.perBetCap * am.mult).toFixed(2)}): your last 20 bets are ${v.last20 >= 0 ? "+" : "-"}$${Math.abs(v.last20).toFixed(2)}.`); } } catch {} }
+    if (S.armed && S.ddPause) { try { await ddCheck(); } catch {} }
     if (S.armed && S.maxSell) { try { await maxSellCheck(); } catch {} }
     try { await profitCheck(); } catch {}
     if (!S.armed || !S.endAfter) return;
@@ -375,7 +400,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
     if (snap.open <= 0) disarm("session ended after the open trade finished");
   }
   async function view() {
-    const o = { dayStopped: !!(S.dayStop && S.dayStop === dayKey(now())), flipGuard: S.flipGuard || 0, maxSell: !!S.maxSell, profitOn: !!S.profitOn, profitGoal: S.profitGoal || 0, copyOn: !!S.copyOn, sizing: S.sizing || "", mgMult: S.mgMult || 2, mgMax: S.mgMax || 4, kFrac: S.kFrac || 0.25, armed: S.armed, botId: S.botId, botIds: S.botIds, endAfter: !!S.endAfter, stopNote: S.stopNote || null, perBetCap: S.perBetCap, slip: clamp(S.slip, 0, 25, 2), needEdge: !!S.needEdge, maxPxOn: S.maxPx > 0, adaptive: !!S.adaptive, adaptMult: S.adaptive ? (S.adaptMult || 1) : 1, pxSkips: S.pxSkips || 0, skipCoins: S.skipCoins || [], skipHours: S.skipHours || [], missStats: S.mstat || null, depthCap: S.depthCap !== false, depthTrims: S.depthTrims || 0, slipSkips: S.slipSkips || 0, slipReal: S.slipStat && S.slipStat.n ? { n: S.slipStat.n, avg: +(S.slipStat.sum / S.slipStat.n).toFixed(2), by: Object.fromEntries(Object.entries(S.slipStat.by).map(([k, v]) => [k, { n: v.n, avg: +(v.sum / v.n).toFixed(2) }])) } : null, dailyLossLimit: S.dailyLossLimit, maxOpen: S.maxOpen, hard: HARD, keySet: !!getKeySet(), orders: S.orders.slice(0, 20), openTrades: S.orders.filter((x) => x.filled > 0 && x.close && x.close > now() - 20000).slice(0, 6).map((x) => ({ ticker: x.ticker, side: x.side, bot: x.bot, filled: x.filled, cost: x.cost, close: x.close })), events: S.events.slice(0, 60), balance: null, openCost: null, todayPnl: null };
+    const o = { dayStopped: !!(S.dayStop && S.dayStop === dayKey(now())), flipGuard: S.flipGuard || 0, maxSell: !!S.maxSell, profitOn: !!S.profitOn, profitGoal: S.profitGoal || 0, copyOn: !!S.copyOn, sizing: S.sizing || "", mgMult: S.mgMult || 2, mgMax: S.mgMax || 4, kFrac: S.kFrac || 0.25, armed: S.armed, botId: S.botId, botIds: S.botIds, endAfter: !!S.endAfter, stopNote: S.stopNote || null, perBetCap: S.perBetCap, slip: clamp(S.slip, 0, 25, 2), needEdge: !!S.needEdge, maxPxOn: S.maxPx > 0, adaptive: !!S.adaptive, ddPause: !!S.ddPause, ddPaused: !!S.ddPause && !!S.ddPaused, ddNow: S.ddPause ? (S.ddNow ?? null) : null, adaptMult: S.adaptive ? (S.adaptMult || 1) : 1, pxSkips: S.pxSkips || 0, skipCoins: S.skipCoins || [], skipHours: S.skipHours || [], missStats: S.mstat || null, depthCap: S.depthCap !== false, depthTrims: S.depthTrims || 0, slipSkips: S.slipSkips || 0, slipReal: S.slipStat && S.slipStat.n ? { n: S.slipStat.n, avg: +(S.slipStat.sum / S.slipStat.n).toFixed(2), by: Object.fromEntries(Object.entries(S.slipStat.by).map(([k, v]) => [k, { n: v.n, avg: +(v.sum / v.n).toFixed(2) }])) } : null, dailyLossLimit: S.dailyLossLimit, maxOpen: S.maxOpen, hard: HARD, keySet: !!getKeySet(), orders: S.orders.slice(0, 20), openTrades: S.orders.filter((x) => x.filled > 0 && x.close && x.close > now() - 20000).slice(0, 6).map((x) => ({ ticker: x.ticker, side: x.side, bot: x.bot, filled: x.filled, cost: x.cost, close: x.close })), events: S.events.slice(0, 60), balance: null, openCost: null, todayPnl: null };
     if (o.keySet) try { const { snap, stale } = await cachedSnapshot(); if (stale) o.stale = true; o.balance = snap.balance / 100; o.openCost = snap.open / 100; if (S.day && S.day.key === dayKey(now())) o.todayPnl = (snap.equity - S.day.equity0) / 100; } catch (e) { o.error = String(e.message || e).slice(0, 140); }
     if (o.keySet && !o.error) { try { const p = await pnl(); if (p && Number.isFinite(p.day)) o.todayPnl = p.day; } catch {} } // Today = what settled today, the same number the menu shows
     if (o.keySet && !o.error && rowsCache) { // the five most recent bets that finished today (US Eastern day), newest first
@@ -397,9 +422,11 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
       cur = r.cursor || ""; if (!cur || !(r.market_positions || []).length) break;
     }
     if (botTickers) { const tk = botTickers(); rows = rows.filter((r) => tk.has(r.ticker)); } // only markets the bot itself bought into; manual Kalshi trades are ignored
-    const v = sumPnl(rows, now()); pnlCache = { t: now(), v }; rowsCache = rows; return v;
+    const v = sumPnl(rows, now()); pnlCache = { t: now(), v }; rowsCache = rows;
+    ddPairs = rows.map((r) => [Date.parse(r.last_updated_ts || r.settled_time), (Number(r.realized_pnl_dollars) || 0) - (Number(r.fees_paid_dollars) || 0)]).filter((x) => Number.isFinite(x[0]));
+    return v;
   }
-  let rowsCache = null;
+  let rowsCache = null, ddPairs = [];
   async function settled() { await pnl(); return rowsCache || []; } // every market the account has traded, with realized P&L and fees
   return { setDayStop(on) { S.dayStop = on ? dayKey(now()) : ""; save(); }, onEntry, marketNow, sellOut, setCopy(v) { S.copyOn = !!v; save(); }, config, arm, kill, view, disarm, pnl, settled, endAfter, tick, warm, flipCheck, openCents: () => (snapCache ? snapCache.snap.open : 0), state: S };
 }

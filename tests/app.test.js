@@ -490,3 +490,26 @@ test("combined daily profit stop: latches for the day and resumes when the amoun
   live.setDayStop(true); assert.ok(st.dayStop); assert.equal(live.view ? true : true, true);
   live.setDayStop(false); assert.equal(st.dayStop, "");
 });
+
+test("Drawdown Pause: pauses 5 bets below the high, scores skipped bets, resumes near the high", async () => {
+  const { ddBetsOf, ddPauseNext, shadowPnl, createLive, loadLive } = await import("../live.js");
+  const T = Date.now(), H = 3600000;
+  assert.equal(ddBetsOf([[T - 5 * H, 100], [T - 4 * H, -60]], T, 10), 6, "100 up then 60 down = 6 bets below the high");
+  assert.equal(ddBetsOf([[T - 400 * 86400000, -500], [T - 5 * H, 100], [T - 4 * H, -60]], T, 10), 6, "only the last year counts");
+  assert.equal(ddPauseNext(false, 4.9), false); assert.equal(ddPauseNext(false, 5), true);
+  assert.equal(ddPauseNext(true, 3), true, "stays paused until back within half"); assert.equal(ddPauseNext(true, 2.5), false);
+  assert.ok(Math.abs(shadowPnl(90, true, 10, 1) - 10 * 9 / 91) < 1e-9); assert.equal(shadowPnl(90, false, 10, 1), -10);
+  const iso = (ms) => new Date(ms).toISOString(), orders = []; let result = "yes";
+  const rows = [{ ticker: "KXBTC15M-A", realized_pnl_dollars: "100", fees_paid_dollars: "0", last_updated_ts: iso(T - 5 * H) }, { ticker: "KXBTC15M-B", realized_pnl_dollars: "-60", fees_paid_dollars: "0", last_updated_ts: iso(T - 4 * H) }];
+  const api = { get: async (p) => (p.startsWith("/portfolio/balance") ? { balance: 100000 } : p.includes("settlement_status=all") ? { market_positions: rows } : p.startsWith("/markets/") ? { market: { result, status: "finalized" } } : {}), post: async (p, b) => { orders.push(b); return { fill_count: 1 }; } };
+  const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live-dd.json")); st.armed = true; st.botIds = ["b1"]; st.perBetCap = 10; st.maxOpen = 500; st.depthCap = false;
+  const live = createLive({ api, getKeySet: () => true, state: st, persist: () => {} });
+  live.config({ ddPause: true }); await live.tick();
+  assert.equal(st.ddPaused, true, "6 bets down: paused");
+  const r = await live.onEntry("b1", { ticker: "KXBTC15M-SKIP", side: "yes", ask: 80, tier: 1, close: Date.now() + 600000 });
+  assert.equal(r.skipped, "drawdown pause"); assert.equal(orders.length, 0, "no order while paused"); assert.equal(st.ddShadow.length, 1);
+  st.ddShadow[0].close = Date.now() - 200000; await live.tick(); assert.equal(st.ddShadow.length, 0, "settled skipped bet is scored"); assert.equal(st.ddAdj.length, 1);
+  rows.push({ ticker: "KXBTC15M-C", realized_pnl_dollars: "40", fees_paid_dollars: "0", last_updated_ts: iso(T - 3 * H) });
+  await live.pnl(0); await live.tick(); assert.equal(st.ddPaused, false, "back near the high: resumes");
+  live.config({ ddPause: false }); assert.equal(st.ddPaused, false);
+});
