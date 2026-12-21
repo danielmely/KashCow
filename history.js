@@ -147,7 +147,7 @@ export const _pace = () => paceMs;
 let liveHold = 0, nextAt = 0;
 export const yieldToLive = (ms) => { liveHold = Math.max(liveHold, Date.now() + ms); };
 export const _liveHold = () => liveHold;
-const MIN_GAP = Number(process.env.DL_MIN_GAP_MS) || 600;
+const MIN_GAP = Number(process.env.DL_MIN_GAP_MS) || 250; // 429 answers still double the pace (slower()), so this backs off by itself if Kalshi pushes back
 async function gate() { for (;;) { const n = Date.now(); if (n < liveHold) { await sleep(Math.min(2000, liveHold - n)); continue; } if (nextAt > n) { await sleep(nextAt - n); continue; } nextAt = Date.now() + Math.max(paceMs, MIN_GAP); return; } }
 // Kalshi downloads can be signed with the server key (the server sets this): a signed request is limited per account, not per shared server address.
 export const auth = { sign: null };
@@ -217,7 +217,7 @@ export const downloadsPaused = (g) => (g === "crypto" || g === "comm" ? PA[g] : 
 export function cancelDownloads(g) { for (const x of gs(g)) { EP[x]++; PA[x] = true; } }
 export function resumeDownloads(g) { for (const x of gs(g)) PA[x] = false; }
 export function pauseDownloads(g) { for (const x of gs(g)) PA[x] = true; } // lets what is running finish its pass, but starts nothing new until resumed
-async function listSettled(series, fromSec, phase = () => {}) {
+async function listSettled(series, fromSec, phase = () => {}, recentOnly = false) {
   const G = grpSeries(series), ep = EP[G], out = new Map();
   const take = (m, live) => {
     if (m.result !== "yes" && m.result !== "no") return;
@@ -235,7 +235,7 @@ async function listSettled(series, fromSec, phase = () => {}) {
   };
   let err = null;
   try { await pageAll("/markets", { series_ticker: series, status: "settled", min_close_ts: String(Math.floor(fromSec)) }, true, "recent markets"); } catch (e) { err = "recent markets: " + String(e.message || e).slice(0, 120); }
-  try { await pageAll("/historical/markets", { series_ticker: series }, false, "older markets"); } catch (e) { err = "older markets: " + String(e.message || e).slice(0, 120); if (!out.size) throw e; }
+  if (!recentOnly) try { await pageAll("/historical/markets", { series_ticker: series }, false, "older markets"); } catch (e) { err = "older markets: " + String(e.message || e).slice(0, 120); if (!out.size) throw e; }
   return { markets: [...out.values()], warn: err };
 }
 // One market's price path (YES cents for each of the last minutes), from whichever endpoint holds it.
@@ -319,18 +319,24 @@ export function saveDeep() { try { fs.mkdirSync(path.dirname(DEEPFILE), { recurs
 export function loadDeep() { try { return deepImport(JSON.parse(fs.readFileSync(DEEPFILE, "utf8"))); } catch { return 0; } }
 export const deepInfo = () => { const d = deepSamples(); return { ...deep, keeper: keep.BTC || null, count: d.length, oldest: d.length ? Math.min(...d.map((s) => s.close)) * 1000 : null }; };
 export const deep = { status: "idle", days: 0, phase: "", done: 0, total: 0, added: 0, started: 0, finished: 0, error: null };
-export async function deepRun(days, perDay = 12) {
+// A coin whose last full pass found nothing new to download is "caught up": its daily pass then lists only the last few days, and a full pass is repeated weekly to be sure.
+const CPFILE = path.join(process.env.DATA_DIR || "./data", "hist-complete.json");
+let cpMark = {}; try { cpMark = JSON.parse(fs.readFileSync(CPFILE, "utf8")) || {}; } catch {}
+const cpSet = (a) => { cpMark[a] = Date.now(); try { fs.mkdirSync(path.dirname(CPFILE), { recursive: true }); fs.writeFileSync(CPFILE, JSON.stringify(cpMark)); } catch {} };
+export const quickDays = (a) => { const t = cpMark[a]; if (!t) return 0; const age = Date.now() - t; return age < 7 * 86400000 ? Math.min(30, Math.max(4, Math.ceil(age / 86400000) + 3)) : 0; }; // days to list when caught up, else 0 (= full pass)
+export async function deepRun(days, perDay = 12, quick = 0) {
   if (deep.status === "running") return false;
   days = Math.max(1, Math.min(365, Math.round(days) || 30));
   const G = grp(activeAsset), ep = EP[G], asset = activeAsset, series = activeSeries();
   Object.assign(deep, { status: "running", days, phase: "Listing past markets", done: 0, total: 0, added: 0, started: Date.now(), finished: 0, error: null, warn: null });
   try {
     const have = new Set(samples.map((s) => s.close)), byDay = new Map(); // anything already saved is never downloaded twice
-    const { markets, warn } = await listSettled(series, Date.now() / 1000 - days * 86400, (t) => { deep.phase = "Listing past markets (" + t + ")"; });
+    const { markets, warn } = await listSettled(series, Date.now() / 1000 - (quick || days) * 86400, (t) => { deep.phase = "Listing past markets (" + t + ")"; }, !!quick);
     if (warn) deep.warn = warn;
     for (const m of markets) { if (have.has(m.close)) continue; const d = Math.floor(m.close / 86400); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(m); }
     const queue = [];
-    for (const arr of byDay.values()) { arr.sort((a, b) => a.close - b.close); const n = Math.min(perDay, arr.length); for (let i = 0; i < n; i++) queue.push(arr[Math.floor(((i + 0.5) * arr.length) / n)]); }
+    for (const arr of byDay.values()) { arr.sort((a, b) => a.close - b.close); const n = Math.min(quick ? 96 : perDay, arr.length); for (let i = 0; i < n; i++) queue.push(arr[Math.floor(((i + 0.5) * arr.length) / n)]); }
+    if (!quick && !queue.length && !warn) cpSet("BTC");
     deep.total = queue.length; deep.phase = "Reading prices"; const fresh = [];
     const worker = async () => { for (;;) { const m = queue.shift(); if (!m || asset !== activeAsset) return; if (ep !== EP[G]) { queue.length = 0; return; }
       try { const { path: p, valid } = await readPath(series, m); if (valid >= 1) fresh.push({ cat: CATEGORY, asset, close: m.close, won: m.won, ev: m.ev, tg: m.tg, b: null, p, deep: true }); }
@@ -372,20 +378,21 @@ export function deepImportFor(a, j, force = false) {
 }
 export function saveDeepFor(a) { if (a === "BTC" || !coinOk(a)) return saveDeep(); try { fs.mkdirSync(path.dirname(xFile(a)), { recursive: true }); fs.writeFileSync(xFile(a), JSON.stringify(deepExportFor(a))); } catch {} }
 export function loadDeepFor(a) { if (a === "BTC" || !coinOk(a)) return loadDeep(); try { return deepImportFor(a, JSON.parse(fs.readFileSync(xFile(a), "utf8"))); } catch { return 0; } }
-export async function deepRunFor(a, days, perDay = 12, viaKeeper = false) {
-  if (a === "BTC" || !coinOk(a)) return deepRun(days, perDay);
+export async function deepRunFor(a, days, perDay = 12, viaKeeper = false, quick = 0) {
+  if (a === "BTC" || !coinOk(a)) return deepRun(days, perDay, quick);
   const S = XS(a), d = S.deep; if (d.status === "running" || (!viaKeeper && keep[a] && keep[a].status === "running")) return false;
   days = Math.max(1, Math.min(365, Math.round(days) || 30));
   const G = grp(a), ep = EP[G], { series, product } = COINS[a];
   Object.assign(d, { status: "running", days, phase: "Listing past markets", done: 0, total: 0, added: 0, started: Date.now(), finished: 0, error: null, warn: null });
   try {
     const byDay = new Map();
-    const { markets, warn } = await listSettled(series, Date.now() / 1000 - days * 86400, (t) => { d.phase = "Listing past markets (" + t + ")"; });
+    const { markets, warn } = await listSettled(series, Date.now() / 1000 - (quick || days) * 86400, (t) => { d.phase = "Listing past markets (" + t + ")"; }, !!quick);
     if (warn) d.warn = warn;
     const held = new Set(S.samples.map((x) => x.close)); // already saved: never downloaded twice
     for (const m of markets) { if (held.has(m.close)) continue; const k = Math.floor(m.close / 86400); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(m); }
     const queue = [];
-    for (const arr of byDay.values()) { arr.sort((x, y) => x.close - y.close); const n = Math.min(perDay, arr.length); for (let i = 0; i < n; i++) queue.push(arr[Math.floor(((i + 0.5) * arr.length) / n)]); }
+    for (const arr of byDay.values()) { arr.sort((x, y) => x.close - y.close); const n = Math.min(quick ? 96 : perDay, arr.length); for (let i = 0; i < n; i++) queue.push(arr[Math.floor(((i + 0.5) * arr.length) / n)]); }
+    if (!quick && !queue.length && !warn) cpSet(a);
     d.total = queue.length; d.phase = "Reading prices"; const fresh = [];
     const worker = async () => { for (;;) { const m = queue.shift(); if (!m) return; if (ep !== EP[G]) { queue.length = 0; return; }
       try { const { path: p, valid } = await readPath(series, m); if (valid >= 1) fresh.push({ cat: CATEGORY, asset: a, close: m.close, won: m.won, ev: m.ev, tg: m.tg, ex: m.ex, b: null, p, deep: true }); }

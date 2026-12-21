@@ -2645,7 +2645,7 @@ async function syncHistoryAll() {
       try {
         for (let i = 0; i < 720; i++) { const d = hist.deepInfoFor(c), k = hist.keep[c]; if (d.status !== "running" && !(k && k.status === "running") && !(c === "BTC" && hist.state.status === "running")) break; await sleep(5000); }
         const d = hist.deepInfoFor(c); if (hist.downloadsPaused(hist.grp(c)) || (d.count && (d.days || 0) >= 365 && d.finished && d.finished >= dayStart)) continue;
-        await (c === "BTC" ? hist.deepRun(365) : hist.deepRunFor(c, 365));
+        const q = hist.quickDays(c); await (c === "BTC" ? hist.deepRun(365, 12, q) : hist.deepRunFor(c, 365, 12, false, q));
       } catch (e) { console.error("history sync", c, e.message || e); }
     }
   })().finally(() => { syncAll = null; });
