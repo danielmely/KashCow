@@ -130,3 +130,39 @@ export function stopGrid(trades, losses, profits) {
   const rows = []; for (const L of losses) for (const P of profits) rows.push({ loss: L, profit: P, all: cell(L, P, 0, n), older: cell(L, P, 0, cut), newer: cell(L, P, cut, n) });
   return { days: n, olderDays: cut, newerDays: n - cut, rows };
 }
+// Adaptive Sizing test: bet bigger or smaller by how the last N settled bets did. trades: [[closeSeconds, pnl$], ...] at a flat bet of `per`. Bets in the same 15-minute window share one size
+// (they are placed together); the look-back counts only bets from earlier windows. Timing edge = what the rule made beyond simply betting its average size all the time.
+export function adaptGrid(trades, per, Ns = [5, 10, 20, 30, 40, 50], Ts = [1, 2, 3, 5], ups = [1, 1.25, 1.5, 2], downs = [0.25, 0.5, 0.75, 1]) {
+  const t = trades.slice().sort((a, b) => a[0] - b[0]), groups = []; for (const x of t) { const g = groups[groups.length - 1]; if (g && g[0][0] === x[0]) g.push(x); else groups.push([x]); }
+  const days = byDay(t), n = days.length, cutDay = days[Math.floor(n * 2 / 3)] ? days[Math.floor(n * 2 / 3)].day : 1e9, flatTotal = sum(t.map((x) => x[1]));
+  const sim = (N, T, up, dn, track) => {
+    const past = [], sc = []; let staked = 0, cnt = 0; const st = track ? { up: [0, 0, 0], mid: [0, 0, 0], down: [0, 0, 0] } : null;
+    for (const g of groups) { let rs = 0; for (let i = Math.max(0, past.length - N); i < past.length; i++) rs += past[i]; const m = rs >= T * per ? up : rs <= -T * per ? dn : 1, k = rs >= T * per ? "up" : rs <= -T * per ? "down" : "mid";
+      for (const [c, p] of g) { sc.push([c, p * m]); staked += m; cnt++; if (st) { st[k][0]++; st[k][1] += p; if (p > 0) st[k][2]++; } } for (const [, p] of g) past.push(p); }
+    const d = byDay(sc), dayP = d.map((x) => sum(x.tr.map((y) => y[1]))); let eq = 0, peak = 0, dd = 0, older = 0, newer = 0; d.forEach((x, i) => { eq += dayP[i]; if (eq > peak) peak = eq; if (peak - eq > dd) dd = peak - eq; if (x.day < cutDay) older += dayP[i]; else newer += dayP[i]; });
+    const total = sum(dayP), avg = staked / Math.max(1, cnt), flatOld = sum(t.filter((x) => etDay(x[0]) < cutDay).map((x) => x[1])), flatNew = flatTotal - flatOld;
+    const o = { N, T, up, down: dn, total: r2(total), avgSize: r2(avg), maxDD: r2(dd), worstDay: r2(Math.min(0, ...dayP)), older: r2(older), newer: r2(newer), timing: r2(total - avg * flatTotal), timingOld: r2(older - avg * flatOld), timingNew: r2(newer - avg * flatNew) };
+    if (st) o.states = Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { bets: v[0], winPct: v[0] ? r2(v[2] / v[0] * 100) : null, avgPnlPerBet: v[0] ? r2(v[1] / v[0]) : null }]));
+    return o;
+  };
+  const rows = []; for (const N of Ns) for (const T of Ts) for (const up of ups) for (const dn of downs) rows.push(sim(N, T, up, dn, false));
+  return { days: n, trades: t.length, flatTotal: r2(flatTotal), live: sim(20, 2, 1.5, 0.5, true), states5: sim(20, 5, 1.5, 0.5, true).states, rows };
+}
+// Per-bot sizing: size each bet by how THAT bot has done. Trades: [closeSeconds, pnl$, cost, market, side, coin, botId].
+// (a) rolling: the bot's own last K bets decide its size. (b) walk-forward: rank bots on the older two thirds of the days, then size them in the newest third only (no peeking).
+export function botGrid(trades, per, Ks = [10, 20, 30, 50], Ts = [1, 2, 3], ups = [1.25, 1.5, 2], downs = [0.5, 0.75, 1]) {
+  const t = trades.filter((x) => x[6] !== undefined).sort((a, b) => a[0] - b[0]), days = byDay(t.map((x) => [x[0], x[1]])), n = days.length, cutDay = days[Math.floor(n * 2 / 3)] ? days[Math.floor(n * 2 / 3)].day : 1e9, flat = sum(t.map((x) => x[1]));
+  const flatOld = sum(t.filter((x) => etDay(x[0]) < cutDay).map((x) => x[1])), flatNew = flat - flatOld;
+  const finish = (sc, avg, extra) => { const d = byDay(sc), dp = d.map((x) => sum(x.tr.map((y) => y[1]))); let eq = 0, pk = 0, dd = 0, o = 0, nw = 0; d.forEach((x, i) => { eq += dp[i]; if (eq > pk) pk = eq; if (pk - eq > dd) dd = pk - eq; if (x.day < cutDay) o += dp[i]; else nw += dp[i]; }); const tot = sum(dp);
+    return { ...extra, total: r2(tot), avgSize: r2(avg), maxDD: r2(dd), worstDay: r2(Math.min(0, ...dp)), older: r2(o), newer: r2(nw), timing: r2(tot - avg * flat), timingOld: r2(o - avg * flatOld), timingNew: r2(nw - avg * flatNew) }; };
+  const byBot = new Map(); for (const x of t) { if (!byBot.has(x[6])) byBot.set(x[6], []); byBot.get(x[6]).push(x); }
+  const roll = (K, T, up, dn) => { const sc = []; let staked = 0; for (const arr of byBot.values()) { for (let i = 0; i < arr.length; i++) { let rs = 0; for (let j = Math.max(0, i - K); j < i; j++) if (arr[j][0] < arr[i][0]) rs += arr[j][1]; const m = rs >= T * per ? up : rs <= -T * per ? dn : 1; sc.push([arr[i][0], arr[i][1] * m]); staked += m; } } return finish(sc, staked / Math.max(1, t.length), { K, T, up, down: dn }); };
+  const rolling = []; for (const K of Ks) for (const T of Ts) for (const up of ups) for (const dn of downs) rolling.push(roll(K, T, up, dn));
+  // walk-forward tiers
+  const stat = []; for (const [id, arr] of byBot) { const o = arr.filter((x) => etDay(x[0]) < cutDay), nw = arr.filter((x) => etDay(x[0]) >= cutDay); let eq = 0, pk = 0, dd = 0; for (const x of o) { eq += x[1]; if (eq > pk) pk = eq; if (pk - eq > dd) dd = pk - eq; }
+    stat.push({ id, oldN: o.length, oldWin: o.length ? r2(o.filter((x) => x[1] > 0).length / o.length * 100) : null, oldPnl: r2(sum(o.map((x) => x[1]))), oldDD: r2(dd), oldPerBet: o.length ? r2(sum(o.map((x) => x[1])) / o.length) : 0, newN: nw.length, newPnl: r2(sum(nw.map((x) => x[1]))), newPerBet: nw.length ? r2(sum(nw.map((x) => x[1])) / nw.length) : 0, score: dd > 0 ? sum(o.map((x) => x[1])) / dd : sum(o.map((x) => x[1])) }); }
+  const ok = stat.filter((b) => b.oldN >= 30 && b.newN >= 10).sort((a, b) => b.score - a.score), third = Math.max(1, Math.floor(ok.length / 3)), tier = new Map(); ok.forEach((b, i) => tier.set(b.id, i < third ? "top" : i >= ok.length - third ? "bottom" : "mid"));
+  const persist = ok.length >= 4 ? corr(ok.map((b) => b.oldPerBet), ok.map((b) => b.newPerBet)) : null, walk = [];
+  for (const up of [1.25, 1.5, 2]) for (const dn of [0, 0.5, 0.75, 1]) { const sc = []; let staked = 0, cnt = 0; for (const x of t) { if (etDay(x[0]) < cutDay) continue; const tr = tier.get(x[6]), m = tr === "top" ? up : tr === "bottom" ? dn : 1; sc.push([x[0], x[1] * m]); staked += m; cnt++; } const tot = sum(sc.map((y) => y[1])), avg = staked / Math.max(1, cnt), fl = sum(t.filter((x) => etDay(x[0]) >= cutDay).map((x) => x[1])); walk.push({ up, bottom: dn, newestThird: r2(tot), flat: r2(fl), avgSize: r2(avg), timing: r2(tot - avg * fl) }); }
+  return { days: n, trades: t.length, bots: byBot.size, flatTotal: r2(flat), rolling, walk, persistCorr: persist == null ? null : r2(persist), scoredBots: ok.length, tiers: ok.map((b) => ({ id: b.id, tier: tier.get(b.id), oldN: b.oldN, oldWin: b.oldWin, oldPnl: b.oldPnl, oldDD: b.oldDD, newN: b.newN, newPnl: b.newPnl })) };
+}
