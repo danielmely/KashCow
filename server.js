@@ -1,5 +1,6 @@
 import "./env.js";
 import express from "express";
+import compression from "compression";
 import crypto from "crypto";
 import WS from "ws";
 try { const u = await import("undici"); u.setGlobalDispatcher(new u.Agent({ keepAliveTimeout: 60000, keepAliveMaxTimeout: 600000, connections: 32, pipelining: 1 })); } catch (e) { console.error("keep-alive agent not available:", String(e.message || e).slice(0, 100)); } // keep connections to Kalshi/Coinbase open so an order never pays for a new TLS handshake; the app runs fine without it
@@ -21,6 +22,7 @@ import v8 from "v8";
 import vm from "vm";
 
 const app = express();
+app.use(compression({ threshold: 1024, filter: (req, res) => (req.path === "/api/stream" || req.headers["x-no-compression"] ? false : compression.filter(req, res)) })); // gzip the JSON and page responses; the live price stream is left as is so it keeps updating instantly
 cal.load();
 const BASE = process.env.KALSHI_BASE || "https://external-api.kalshi.com/trade-api/v2";
 const HEADERS = { "User-Agent": "KashCow/1.0", Accept: "application/json" };
@@ -2104,7 +2106,7 @@ app.get("/api/admin/live-sweep", users.requireOwner, (req, res) => res.json(lswV
 app.post("/api/admin/live-sweep/start", users.requireOwner, (req, res) => { const mode = lswMode((req.body && req.body.mode) || req.query.mode), lswRun = lswRunM[mode]; if (lswRun.running) return res.json({ ok: true, already: true }); lswJob(req.uid, mode).catch((e) => { lswRun.running = false; lswRun.note = "Failed: " + String(e.message || e).slice(0, 80); }); res.json({ ok: true }); });
 app.post("/api/admin/live-sweep/add", users.requireOwner, (req, res) => {
   const lswRes = lswResM[lswMode(req.body && req.body.mode)], r = lswRes && lswRes.rows.find((x) => x.id === Number(req.body && req.body.id)); if (!r) return res.status(404).json({ error: "Run a sweep first." });
-  if (saved.filter((m) => savedOwned(m, req.uid)).length >= 50) return res.status(400).json({ error: "You can keep up to 50 saved bots. Delete one first." });
+  if (saved.filter((m) => savedOwned(m, req.uid)).length >= 100) return res.status(400).json({ error: "You can keep up to 100 saved bots. Delete one first." });
   const cfg = botmod.cleanCfg(r.cfg, {}), nm = cleanName(r.name.replace(/^Saved: /, "") + " · " + r.coin + " (sweep)") || "Sweep bot", m = { id: "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: nm, tester: { ...r.cfg, coin: r.coin, days: 30, amount: 1000 }, created: Date.now(), uid: req.uid };
   if (!cfg.kinds.length) return res.status(400).json({ error: "That bot has no rules." });
   m.test = testSummary(m.tester); saved.push(m); saveSaved(); mkSaved(m);
@@ -2737,7 +2739,7 @@ const cleanName = (n) => String(n ?? "").replace(/[\u0000-\u001f<>]/g, "").trim(
 const testSummary = (t) => { try { const r = backtest(samplesWith(hist.coinOk(t.coin) ? t.coin : "BTC"), t); return r.trades ? { days: r.days, span: Math.round(r.coverage.spanDays), trades: r.trades, win: Math.round(r.winRate * 1000) / 10, ret: Math.round(r.ret * 1000) / 10, drop: Math.round(r.maxDrawdown * 1000) / 10 } : null; } catch { return null; } };
 const mySaved = (req, res, next) => { const uid = users.optUid(req); if (!uid) return res.status(401).json({ error: "Sign in needed." }); req.uid = uid; next(); };
 app.post("/api/saved", mySaved, (req, res) => {
-  if (saved.filter((m) => savedOwned(m, req.uid)).length >= 50) return res.status(400).json({ error: "You can keep up to 50 saved bots. Delete one first." });
+  if (saved.filter((m) => savedOwned(m, req.uid)).length >= 100) return res.status(400).json({ error: "You can keep up to 100 saved bots. Delete one first." });
   const t = (req.body && req.body.tester) || {}; if (!users.isOwner(req.uid)) { delete t.combo; delete t.flip; delete t.minZ; delete t.lossUsd; delete t.profitUsd; } if (!users.isOwner(req.uid)) t.kinds = (Array.isArray(t.kinds) ? t.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin));
   const cfg = botmod.cleanCfg(t, {});
   if (!cfg.kinds.length) return res.status(400).json({ error: "Pick at least one kind of bet first." });
@@ -2762,7 +2764,7 @@ app.post("/api/saved/replace", mySaved, (req, res) => {
 app.post("/api/saved/rename", mySaved, (req, res) => { const m = saved.find((x) => x.id === (req.body && req.body.id) && savedOwned(x, req.uid)), n = cleanName(req.body && req.body.name); if (!m || !n) return res.status(400).json({}); m.name = n; saveSaved(); res.json({ id: m.id, name: m.name }); });
 app.post("/api/saved/duplicate", mySaved, (req, res) => {
   const m0 = saved.find((x) => x.id === (req.body && req.body.id) && savedOwned(x, req.uid)); if (!m0) return res.status(404).json({});
-  if (saved.filter((m) => savedOwned(m, req.uid)).length >= 50) return res.status(400).json({ error: "You can keep up to 50 saved bots. Delete one first." });
+  if (saved.filter((m) => savedOwned(m, req.uid)).length >= 100) return res.status(400).json({ error: "You can keep up to 100 saved bots. Delete one first." });
   const m = { ...JSON.parse(JSON.stringify(m0)), id: "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: cleanName("Copy of " + m0.name) || "Copy", created: Date.now(), uid: req.uid }; m.tester = { ...m.tester, coin: coinFor(m.tester && m.tester.coin, req.uid) }; delete m.blocked;
   saved.push(m); saveSaved(); mkSaved(m); res.json({ id: m.id, name: m.name });
 });
@@ -2794,7 +2796,7 @@ app.get("/api/me/username", mySaved, (req, res) => res.json({ name: users.userna
 app.get("/api/saved/inbox", mySaved, (req, res) => { const box = shares[req.uid]; if (box) { const keep = box.filter((x) => !x.declined || Date.now() - (x.dt || x.t) < 30 * 86400000); if (keep.length !== box.length) { shares[req.uid] = keep; if (!keep.length) delete shares[req.uid]; saveShares(); } } res.json({ items: (shares[req.uid] || []).map((x) => ({ id: x.id, by: x.by, name: x.name, t: x.t, test: x.test, declined: !!x.declined })) }); }); // declined ones stay for 30 days so they can still be added later
 app.post("/api/saved/inbox/accept", mySaved, (req, res) => {
   const box = shares[req.uid] || [], i = box.findIndex((x) => x.id === (req.body && req.body.id)); if (i < 0) return res.status(404).json({ error: "That shared bot is no longer there." });
-  if (saved.filter((m) => savedOwned(m, req.uid)).length >= 50) return res.status(400).json({ error: "You can keep up to 50 saved bots. Delete one first." });
+  if (saved.filter((m) => savedOwned(m, req.uid)).length >= 100) return res.status(400).json({ error: "You can keep up to 100 saved bots. Delete one first." });
   const t = JSON.parse(JSON.stringify(box[i].tester || {})); if (!users.isOwner(req.uid)) { delete t.combo; delete t.flip; delete t.minZ; delete t.lossUsd; delete t.profitUsd; t.kinds = (Array.isArray(t.kinds) ? t.kinds : []).filter((k) => !(KINDS[k] && KINDS[k].admin)); }
   if (!botmod.cleanCfg(t, {}).kinds.length) { box.splice(i, 1); saveShares(); return res.status(400).json({ error: "That bot has no bets this account can use." }); }
   const m = { id: "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: cleanName(box[i].name) || "Shared bot", tester: { ...t, coin: coinFor(t.coin, req.uid), days: Math.round(Number(t.days)) || 30, amount: Number(t.amount) || 100 }, created: Date.now(), uid: req.uid };
