@@ -57,32 +57,34 @@ async function temps(c, from, to) { // {date: {obs:[24], fc:[24]}} in local hour
   tm.forEach((s, i) => { const d = s.slice(0, 10), h = Number(s.slice(11, 13)); const o = (out[d] ||= { obs: Array(24).fill(null), fc: Array(24).fill(null) }); o.obs[h] = Number.isFinite(a[i]) ? Math.round(a[i] * 10) / 10 : null; o.fc[h] = Number.isFinite(b[i]) ? Math.round(b[i] * 10) / 10 : null; });
   return out;
 }
-export const dlState = { running: false, started: 0, city: "", done: 0, total: 0, error: null, log: [] };
+export const dlState = { running: false, started: 0, city: "", done: 0, total: 0, part: 0, pct: 0, error: null, log: [] };
+const setPct = () => { dlState.pct = dlState.total ? Math.min(100, Math.round(((dlState.done + dlState.part) / dlState.total) * 100)) : 0; };
 const note = (m) => { dlState.log.unshift(m); dlState.log.length = Math.min(dlState.log.length, 12); };
 export async function download(days = 60, cities = CITIES) {
-  if (dlState.running) return dlState; Object.assign(dlState, { running: true, started: Date.now(), done: 0, total: cities.length, error: null, log: [] });
+  if (dlState.running) return dlState; Object.assign(dlState, { running: true, started: Date.now(), done: 0, total: cities.length, part: 0, pct: 0, error: null, log: [] });
   (async () => {
     try {
       const sinceTs = Math.floor(Date.now() / 1000) - days * 86400, from = new Date(Date.now() - (days + 1) * 86400000).toISOString().slice(0, 10), to = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
       for (const c of cities) {
-        dlState.city = c[1]; const H = loadHist(c[0]);
+        dlState.city = c[1]; dlState.part = 0; setPct(); const H = loadHist(c[0]);
         try {
           const ms = await settledMarkets(c[0], sinceTs), byDay = new Map(); for (const m of ms) { const d = dayOfTicker(m.ticker); if (d) (byDay.get(d) || byDay.set(d, []).get(d)).push(m); }
           let tp = null; try { tp = await temps(c, from, to); } catch (e) { note(`${c[1]}: temperatures failed (${String(e.message).slice(0, 50)})`); }
           const need = [...byDay.keys()].filter((d) => !H.days[d] && tp && tp[d] && tp[d].obs.some((x) => x != null) && tp[d].fc.some((x) => x != null)).sort();
-          let n = 0;
+          let n = 0, k = 0; dlState.part = need.length ? 0.1 : 1; setPct(); // settled list and temperatures are the first tenth of a city
           for (const d of need) {
             const list = byDay.get(d), high = Number(list[0].expiration_value); if (!Number.isFinite(high)) continue;
             const near = list.filter((m) => { const b = bracketOf(m); return b && b[1] >= high - 8 && b[0] <= high + 8; }), mk = [];
             const hist = Date.parse(list[0].close_time) < Date.parse("2026-11-02T00:00:00Z");
             for (const m of near) { const cd = await candles(c[0], m, hist); await sleep(350); if (cd.length) { const b = bracketOf(m); mk.push({ t: m.ticker, lo: b[0] === -Infinity ? -999 : b[0], hi: b[1] === Infinity ? 999 : b[1], won: m.result === "yes" ? 1 : 0, c: cd }); } }
+            k++; dlState.part = 0.1 + 0.9 * (k / need.length); setPct();
             if (mk.length >= 3) { H.days[d] = { high, obs: tp[d].obs, fc: tp[d].fc, m: mk }; n++; if (n % 5 === 0) saveHist(H); }
           }
           saveHist(H); note(`${c[1]}: ${n} new days (${Object.keys(H.days).length} total)`);
         } catch (e) { note(`${c[1]}: ${String(e.message).slice(0, 80)}`); }
-        dlState.done++;
+        dlState.done++; dlState.part = 0; setPct();
       }
-    } catch (e) { dlState.error = String(e.message).slice(0, 120); } finally { dlState.running = false; dlState.city = ""; }
+    } catch (e) { dlState.error = String(e.message).slice(0, 120); } finally { dlState.running = false; dlState.city = ""; if (!dlState.error) { dlState.pct = 100; } }
   })();
   return dlState;
 }
