@@ -22,8 +22,9 @@ export const loadWeather = (file = FILE()) => { try { return { ...fresh(), ...JS
 const erf = (x) => { const s = x < 0 ? -1 : 1, t = 1 / (1 + 0.3275911 * Math.abs(x)); return s * (1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x)); };
 export const Phi = (z) => 0.5 * (1 + erf(z / Math.SQRT2));
 // local clock parts for a time zone
+const FMT = {};
 export function localParts(ms, tz) {
-  const f = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)), g = (t) => Number(f.find((p) => p.type === t).value);
+  const f = (FMT[tz] ||= new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })).formatToParts(new Date(ms)), g = (t) => Number(f.find((p) => p.type === t).value);
   return { y: g("year"), m: g("month"), d: g("day"), h: g("hour") + g("minute") / 60 };
 }
 export const dayCode = (p) => String(p.y).slice(2) + MON[p.m - 1] + String(p.d).padStart(2, "0"); // 26DEC21

@@ -12,10 +12,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const r2 = (x) => Math.round(x * 100) / 100;
 const MON = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
 export function dayOfTicker(t) { const m = /-(\d{2})([A-Z]{3})(\d{2})-/.exec(t); return m ? `20${m[1]}-${String(MON[m[2]]).padStart(2, "0")}-${m[3]}` : null; }
+const L2U = new Map();
 export function localToUtc(y, m, d, h, tz) { // UTC ms of a local wall-clock time
+  const key = y * 1e8 + m * 1e6 + d * 1e4 + h * 10 + tz; if (L2U.has(key)) return L2U.get(key);
   const target = Date.UTC(y, m - 1, d, h); let g = target;
   for (let i = 0; i < 3; i++) { const p = localParts(g, tz); g += target - Date.UTC(p.y, p.m - 1, p.d, Math.floor(p.h)); }
-  return g;
+  L2U.set(key, g); return g;
 }
 const fileOf = (series) => path.join(DIR(), series + ".json");
 export const loadHist = (series) => { try { return JSON.parse(fs.readFileSync(fileOf(series), "utf8")); } catch { return { series, days: {} }; } };
