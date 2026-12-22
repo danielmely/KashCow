@@ -1031,6 +1031,8 @@ function liveFor(uid) {
   return c;
 }
 for (const uid of users.allUserIds()) liveFor(uid); // bring back everyone's saved real-bot state after a restart
+{ const flag = path.join(process.env.DATA_DIR || "./data", "stackrules-v1.done"); const t = setTimeout(() => { // one-time, admin account only: slippage allowance 5c, skip 98-99c entries, half size at 91-93c (from the decay and slippage study)
+  try { if (fs.existsSync(flag)) return; const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; fs.writeFileSync(flag, "1"); liveFor(ow.uid).config({ slip: 5, skip98: true, half91: true }); console.log("STACKRULES applied: slip 5c, skip 98-99c, half size at 91-93c"); } catch (e) { console.log("STACKRULES failed " + e.message); } }, 25000); if (t.unref) t.unref(); }
 // Weather bots (admin only): real orders on Kalshi daily high-temperature markets, run with the owner's own key.
 import { createWeather } from "./weather.js";
 let wxBot = null;
@@ -2645,7 +2647,7 @@ app.get("/api/me/balance", users.requireUser, wrap(async (req, res) => { // live
   } catch (e) { /* keep the stack-bot figure */ }
   res.json({ since, connected: true, owner: users.isOwner(req.uid), live: !!v.armed, inTrade: !!v.armed && Number(v.openCost) > 0, paper: paperRunning(req.uid), botId: v.botId || null, botIds: v.botIds || [], armed: !!v.armed, balance: v.balance, stale: !!v.stale, error: v.error || null, pnl: p, fills: (v.orders || []).filter((o) => o.filled > 0).slice(0, 10).map((o) => ({ t: o.t, ticker: o.ticker, side: o.side, filled: o.filled, bot: o.bot })) });
 }));
-app.post("/api/live/config", users.requireUser, wrap((req, res) => { const b = req.body || {}; for (const id of [...(Array.isArray(b.botIds) ? b.botIds : []), ...(b.botId ? [b.botId] : [])]) if (id && !followable(req.uid, id)) throw new Error("Pick only bots from the list."); if (!users.isOwner(req.uid)) { delete b.flipGuard; delete b.ddPause; } liveFor(req.uid).config(b); res.json({ ok: true }); }));
+app.post("/api/live/config", users.requireUser, wrap((req, res) => { const b = req.body || {}; for (const id of [...(Array.isArray(b.botIds) ? b.botIds : []), ...(b.botId ? [b.botId] : [])]) if (id && !followable(req.uid, id)) throw new Error("Pick only bots from the list."); if (!users.isOwner(req.uid)) { delete b.flipGuard; delete b.ddPause; delete b.skip98; delete b.half91; } liveFor(req.uid).config(b); res.json({ ok: true }); }));
 app.post("/api/live/arm", users.requireUser, wrap(async (req, res) => {
   const c = liveFor(req.uid);
   if (req.body && req.body.armed === false) { c.disarm("switched off by you"); return res.json({ ok: true }); }

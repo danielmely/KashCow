@@ -541,3 +541,27 @@ test("Weather: bot buys the mispriced side once, within its caps, and respects o
   assert.equal(orders.length, 1, "one order per market side"); assert.equal(orders[0].side, "ask", "NO is sold on the YES leg");
   assert.ok(Number(orders[0].count) * 73 <= 300 + 73, "stake cap respected");
 });
+
+// ---- stack price rules (admin options) ----
+test("Stack rules: 98-99c entries skipped, 91-93c entries bet half", async () => {
+  const { createLive, loadLive } = await import("../live.js"), orders = [];
+  const mkt = { yes_ask_dollars: "0.92", no_ask_dollars: "0.09", yes_ask_size_fp: "500", no_ask_size_fp: "500" };
+  const api = { get: async (p) => (p.startsWith("/portfolio/balance") ? { balance: 100000 } : p.startsWith("/markets/") ? { market: mkt } : { market_positions: [], orders: [] }), post: async (p, b) => { orders.push(b); return { fill_count: Number(b.count), remaining_count: 0, average_fill_price: b.price, order_id: "o" + orders.length }; } };
+  const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live-rules.json")); st.armed = true; st.botIds = ["b1"]; st.perBetCap = 10; st.maxOpen = 500; st.depthCap = false;
+  const live = createLive({ api, getKeySet: () => true, state: st, persist: () => {} });
+  await live.onEntry("b1", { ticker: "KXBTC15M-FULL", side: "yes", ask: 92, tier: 1, close: Date.now() + 600000 });
+  const full = Number(orders[0].count);
+  live.config({ skip98: true, half91: true });
+  await live.onEntry("b1", { ticker: "KXBTC15M-HALF", side: "yes", ask: 92, tier: 1, close: Date.now() + 600000 });
+  const half = Number(orders[1].count); assert.ok(half <= Math.ceil(full / 2) + 1 && half < full, `half size: ${half} vs ${full}`);
+  const r = await live.onEntry("b1", { ticker: "KXBTC15M-TOP", side: "yes", ask: 98, tier: 1, close: Date.now() + 600000 });
+  assert.match(r.skipped, /98/); assert.equal(orders.length, 2, "no order at 98c");
+});
+test("Stack rules: skip98 and half91 are real options on the live bot", async () => {
+  const lv = await import("../live.js");
+  const src = fs.readFileSync(path.join(root, "live.js"), "utf8");
+  assert.ok(/S\.skip98 && Math\.round\(e\.ask\) >= 98/.test(src) && /S\.half91/.test(src));
+  const L = lv.createLive({ api: { get: async () => ({}), post: async () => ({}) }, state: lv.loadLive("/nonexistent") , persist: () => {} });
+  L.config({ skip98: true, half91: true, slip: 5 });
+  assert.equal(L.state.skip98, true); assert.equal(L.state.half91, true); assert.equal(L.state.slip, 5);
+});
