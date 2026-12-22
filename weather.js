@@ -122,7 +122,7 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
       rows.push({ ticker: m.ticker, label: m.yes_sub_title, p: pr, ya, na, evY, evN, yz, nz, m });
     }
     S.last[c[0]] = { name: c[1], t: now(), mu: Math.round(model.mu * 10) / 10, sigma: model.sigma, obsMax: model.obsMax, station: st, rows: rows.map((r) => ({ label: r.label, p: Math.round(r.p * 100), ya: r.ya, na: r.na, ev: Math.round(Math.max(r.evY, r.evN)) })).sort((a, b) => b.ev - a.ev).slice(0, 6) };
-    if (!S.armed || (S.pauseUntil && now() < S.pauseUntil)) return;
+    if (!S.armed || (S.pauseUntil && now() < S.pauseUntil) || S.dayStopDay === todayET()) return; // the account-wide daily stop also stops weather bets
     if (p.h < (S.fromH ?? 6) || p.h > (S.toH ?? 22.5)) return; // overnight the market is quiet and readings are stale
     for (const r of rows.sort((a, b) => Math.max(b.evY, b.evN) - Math.max(a.evY, a.evN))) {
       const side = r.evY >= r.evN ? "yes" : "no", e = side === "yes" ? r.evY : r.evN, ask = side === "yes" ? r.ya : r.na, win = side === "yes" ? r.p : 1 - r.p, size = side === "yes" ? r.yz : r.nz;
@@ -167,6 +167,9 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     if (Array.isArray(c.cities)) { S.cities = c.cities.filter((x) => CITIES.some((k) => k[0] === x)); ev(`Weather cities set: ${S.cities.length ? S.cities.map((x) => CITIES.find((k) => k[0] === x)[1]).join(", ") : "none"}.`); }
     save(); return view();
   }
+  const pnlToday = () => { let t = 0; for (const b of S.bets) if (b.status === "settled" && todayET(b.settledAt) === todayET()) t += b.pnl; return Math.round(t) / 100; };
+  const settledRows = () => S.bets.filter((b) => b.status === "settled" && Number.isFinite(b.pnl)).map((b) => ({ last_updated_ts: new Date(b.settledAt).toISOString(), realized_pnl_dollars: b.pnl / 100, fees_paid_dollars: 0 })); // same shape the menu's profit uses
+  const setDayStop = (on) => { S.dayStopDay = on ? todayET() : null; save(); };
   function report() { // results by city, by day and by side, from settled weather bets
     const st = S.bets.filter((b) => b.status === "settled"), r2 = (x) => Math.round(x) / 100, city = {}, day = {}, side = { yes: { n: 0, w: 0, pnl: 0 }, no: { n: 0, w: 0, pnl: 0 } };
     for (const b of st) {
@@ -182,5 +185,5 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
   }
   let timer = null;
   const start = () => { if (timer) return; timer = setInterval(() => tick().catch(() => {}), 60000); if (timer.unref) timer.unref(); setTimeout(() => tick().catch(() => {}), 15000).unref?.(); };
-  return { state: S, tick, config, view, start, openCents };
+  return { state: S, tick, config, view, start, openCents, pnlToday, settledRows, setDayStop };
 }

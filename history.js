@@ -212,10 +212,10 @@ export function load() {
 const COMM_COINS = new Set(["WTI", "BRENT", "NATGAS", "COPPER", "PLATINUM", "PALLADIUM", "GOLD", "SILVER"]);
 export const grp = (a) => (COMM_COINS.has(a) ? "comm" : "crypto");
 const grpSeries = (series) => { for (const [c, v] of Object.entries(COINS)) if (v.series === series) return grp(c); return "crypto"; };
-const EP = { crypto: 0, comm: 0 }, PA = { crypto: false, comm: false }, gs = (g) => (g === "crypto" || g === "comm" ? [g] : ["crypto", "comm"]);
+const EP = { crypto: 0, comm: 0 }, PA = { crypto: false, comm: true } /* commodity (gold, silver, oil...) downloads are retired: this group stays paused */, gs = (g) => (g === "crypto" || g === "comm" ? [g] : ["crypto", "comm"]);
 export const downloadsPaused = (g) => (g === "crypto" || g === "comm" ? PA[g] : PA.crypto && PA.comm);
 export function cancelDownloads(g) { for (const x of gs(g)) { EP[x]++; PA[x] = true; } }
-export function resumeDownloads(g) { for (const x of gs(g)) PA[x] = false; }
+export function resumeDownloads(g) { for (const x of gs(g)) if (x !== "comm") PA[x] = false; }
 export function pauseDownloads(g) { for (const x of gs(g)) PA[x] = true; } // lets what is running finish its pass, but starts nothing new until resumed
 async function listSettled(series, fromSec, phase = () => {}, recentOnly = false) {
   const G = grpSeries(series), ep = EP[G], out = new Map();

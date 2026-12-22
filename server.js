@@ -904,24 +904,6 @@ app.get("/api/backtest", (req, res) => {
   const needs = (Array.isArray(o.kinds) ? o.kinds : []).some((k) => EXTRA_KINDS.includes(k)), have = needs ? samples.filter((x) => x.v).length : 0;
   res.json({ ...r, deep: d, kindInfo: KINDS, ...(needs && have < 200 ? { warn: `Volume and level data has not been built for ${hist.COINS[coin].label} yet, so these bet types place no bets. The owner builds it from the Strategy sweep page (Build volume & levels data).` } : {}) });
 });
-// Commodities mode (admin only): live Kalshi commodity markets, 15-minute and hourly.
-const COMM = [["BRENT","Brent Oil","🛢️"],["WTI","WTI Oil","🛢️"],["NATGAS","Natural Gas","🔥"],["GOLD","Gold","🥇"],["SILVER","Silver","🥈"],["PLATINUM","Platinum","⚪"],["PALLADIUM","Palladium","🔘"],["COPPER","Copper","🟠"],["COFFEE","Coffee","☕"]];
-let commCache = { t: 0, j: null };
-const commCents = (d) => (d == null || d === "" ? null : Math.round(Number(d) * 100));
-async function commLoad() {
-  const get = async (series, n) => { for (let i = 0; i < 2; i++) { try { return (await getJson(`${BASE}/markets?series_ticker=${series}&status=open&limit=${n}`)).markets || []; } catch { await new Promise((r) => setTimeout(r, 400)); } } return null; };
-  const items = await Promise.all(COMM.map(async ([k, name, icon]) => {
-    const [m15, mh] = await Promise.all([get("KX" + k + "15M", 5), ["BRENT","NATGAS","COPPER"].includes(k) ? Promise.resolve([]) : get("KX" + k + "H", 200)]);
-    const m = (m15 || []).sort((a, b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0];
-    let hr = null;
-    if (mh && mh.length) { const t0 = Math.min(...mh.map((x) => Date.parse(x.close_time))); const grp = mh.filter((x) => Date.parse(x.close_time) === t0); const mid = grp.map((x) => ({ x, a: commCents(x.yes_ask_dollars), b: commCents(x.yes_bid_dollars) })).filter((o) => o.a != null && o.b != null && o.a < 100 && o.b > 0).sort((p, q) => Math.abs((p.a + p.b) / 2 - 50) - Math.abs((q.a + q.b) / 2 - 50))[0]; hr = { close: grp[0].close_time, strikes: grp.length, target: mid ? mid.x.floor_strike : null, yesBid: mid ? mid.b : null, yesAsk: mid ? mid.a : null }; }
-    return { key: k, name, icon, open: !!m, ticker: m && m.ticker, target: m && m.floor_strike, yesBid: m ? commCents(m.yes_bid_dollars) : null, yesAsk: m ? commCents(m.yes_ask_dollars) : null, close: m && m.close_time, vol: m ? Number(m.volume_fp || 0) : 0, hourly: hr, err: m15 === null };
-  }));
-  return { now: Date.now(), items };
-}
-app.get("/api/commodities", users.requireOwner, async (_req, res) => {
-  try { if (!commCache.j || Date.now() - commCache.t > 8000) commCache = { t: Date.now(), j: await commLoad() }; res.json(commCache.j); } catch (e) { res.status(502).json({ error: "Could not load commodity markets." }); }
-});
 // Sports mode (admin only)
 app.get("/api/sports", users.requireOwner, async (_req, res) => { try { res.json({ ...(await sports.live()), history: sports.summary() }); } catch (e) { res.status(502).json({ error: "Could not load sports markets." }); } });
 app.post("/api/sports/backtest", users.requireOwner, (req, res) => res.json(sports.backtest(req.body || {})));
@@ -1155,53 +1137,6 @@ const cbClean = (r) => { const num = (v, d, lo, hi) => Math.max(lo, Math.min(hi,
     for (const [n, p] of pick.entries()) console.log("STACKBEST-PICK-" + (n + 1) + " " + JSON.stringify({ bots: p.L.map((b) => b.coin + " " + b.name + " [" + b.id + "]"), selection: p.sel, holdout: p.hold, d30: ev(p.L, now - 30 * DAY, 1e12), d60: ev(p.L, now - 60 * DAY, 1e12), d90: ev(p.L, now - 90 * DAY, 1e12), d180: ev(p.L, now - 180 * DAY, 1e12), expectedRealRoi: r1((p.hold.roi || 0) - HC) }));
     console.log("STACKBEST-CUR " + JSON.stringify({ current: bots.filter((b) => (S.botIds || []).includes(b.id)).map((b) => b.name), sel: ev(bots.filter((b) => (S.botIds || []).includes(b.id)), 0, cut), hold: ev(bots.filter((b) => (S.botIds || []).includes(b.id)), cut, 1e12) }));
   } catch (e) { console.log("STACKBEST failed " + e.message); } }, 120000); if (t.unref) t.unref(); }
-{ const flag = path.join(process.env.DATA_DIR || "./data", "goldbest-v1.done"); const t = setTimeout(async () => { // one-time, read-only: the best Gold strategies, picked on the older 200 days and proven on the newest 100. Places no orders.
-  try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); if (!hist.coinOk("GOLD")) { console.log("GOLDBEST no gold history"); return; } const per = 10, DAY = 86400, now = Date.now() / 1000, cut = now - 100 * DAY, t0 = Date.now(), r1 = (x) => Math.round(x * 10) / 10, HC = 4, smp = samplesWith("GOLD");
-    const kinds = Object.keys(KINDS).filter((k) => !["learner", "flip", "combo"].includes(k) && !(KINDS[k] && KINDS[k].admin) && DEF[k]), cands = [], seen = new Set();
-    for (const k of kinds) { const d = DEF[k], vars = [{}]; if (d.lo !== undefined && d.hi !== undefined) vars.push({ lo: Math.min(d.lo + 10, 90) }, { hi: Math.max(d.hi - 10, 10) }, { lo: Math.min(d.lo + 10, 90), hi: Math.max(d.hi - 10, 10) }, { lo: Math.min(d.lo + 20, 90) }); for (const v of vars) for (const sd of ["both", "yes", "no"]) for (let m = 1; m <= 14; m++) { const cfg = { kinds: [k], minutes: [m], kp: { [k]: { ...d, ...v } }, sides: sd }, key = JSON.stringify([k, v, m, sd]); if (!seen.has(key)) { seen.add(key); cands.push({ cfg, k, v, m, sd }); } } }
-    let seed = 11; const rnd = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296; for (let i = cands.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [cands[i], cands[j]] = [cands[j], cands[i]]; }
-    const rows = []; let tested = 0; for (const x of cands) { if (Date.now() - t0 > 11 * 60000) break; const tr = new Map(); try { backtest(smp, { ...x.cfg, coin: "GOLD", days: 400, now: Date.now(), amount: 10000, sizeMode: "fixed", fixed: per, tpAbs: 0, flip: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0, onTrade: (cl, pnl, cost) => { if (!tr.has(cl)) tr.set(cl, [cl, pnl, cost]); } }); } catch { continue; } tested++; if (tr.size >= 60) rows.push({ x, tr }); if (tested % 5 === 0) { await new Promise((r) => setImmediate(r)); if (process.memoryUsage().heapUsed > 1.1e9) break; } }
-    const ev = (list, from, to) => { const sn = new Set(); let n = 0, w = 0, pnl = 0, cost = 0; for (const b of list) for (const [cl, q] of b.tr) { if (q[0] < from || q[0] >= to || sn.has(cl)) continue; sn.add(cl); n++; pnl += q[1]; cost += q[2] > 0 ? q[2] : per; if (q[1] > 0) w++; } return { n, win: n ? r1(w / n * 100) : null, roi: cost ? r1(pnl / cost * 100) : null, pnl: Math.round(pnl) }; };
-    const sc = rows.map((r) => ({ r, sel: ev([r], 0, cut), hold: ev([r], cut, 1e12) })).filter((q) => q.sel.n >= 80 && q.hold.n >= 25), pos = sc.filter((q) => q.sel.roi > 0).sort((a, b) => b.sel.roi - a.sel.roi);
-    console.log("GOLDBEST-0 " + JSON.stringify({ candidates: cands.length, tested, withBets: rows.length, scored: sc.length, positiveOnSelection: pos.length, per, history: smp.length }));
-    console.log("GOLDBEST-BASE " + JSON.stringify({ avgSelRoi: sc.length ? r1(sc.reduce((a, q) => a + q.sel.roi, 0) / sc.length) : null, avgHoldAll: sc.length ? r1(sc.reduce((a, q) => a + q.hold.roi, 0) / sc.length) : null, pctHoldPositiveAll: sc.length ? r1(sc.filter((q) => q.hold.roi > 0).length / sc.length * 100) : null, avgHoldOfSelected: pos.length ? r1(pos.reduce((a, q) => a + q.hold.roi, 0) / pos.length) : null, pctHoldPositiveSelected: pos.length ? r1(pos.filter((q) => q.hold.roi > 0).length / pos.length * 100) : null, top25AvgSel: pos.length ? r1(pos.slice(0, 25).reduce((a, q) => a + q.sel.roi, 0) / Math.min(25, pos.length)) : null, top25AvgHold: pos.length ? r1(pos.slice(0, 25).reduce((a, q) => a + q.hold.roi, 0) / Math.min(25, pos.length)) : null }));
-    const nm = (q) => KINDS[q.r.x.k].label + " " + JSON.stringify(q.r.x.v) + " min " + q.r.x.m + " side " + q.r.x.sd;
-    pos.slice(0, 8).forEach((q, i) => console.log("GOLDBEST-PICK-" + (i + 1) + " " + JSON.stringify({ rule: nm(q), selection: q.sel, holdout: q.hold, d30: ev([q.r], now - 30 * DAY, 1e12), d60: ev([q.r], now - 60 * DAY, 1e12), d90: ev([q.r], now - 90 * DAY, 1e12), d180: ev([q.r], now - 180 * DAY, 1e12), expectedRealRoi: r1((q.hold.roi || 0) - HC) })));
-    const top = pos.slice(0, 14), stk = []; for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) for (let k = j + 1; k < top.length; k++) { const L = [top[i].r, top[j].r, top[k].r], sel = ev(L, 0, cut); if (sel.n >= 150 && sel.roi > 0) stk.push({ L, sel }); } stk.sort((a, b) => b.sel.roi - a.sel.roi);
-    stk.slice(0, 3).forEach((p, i) => console.log("GOLDBEST-STACK-" + (i + 1) + " " + JSON.stringify({ rules: p.L.map((r) => KINDS[r.x.k].label + " " + JSON.stringify(r.x.v) + " min " + r.x.m + " " + r.x.sd), selection: p.sel, holdout: ev(p.L, cut, 1e12), d30: ev(p.L, now - 30 * DAY, 1e12), d90: ev(p.L, now - 90 * DAY, 1e12) })));
-    const gb = (S0) => { const ids = (S0.botIds || []); return ids; }; console.log("GOLDBEST-DONE " + JSON.stringify({ secs: Math.round((Date.now() - t0) / 1000), stacks: stk.length, followed: gb(liveFor(users.userList().find((u) => users.isOwner(u.uid)).uid).state).length }));
-  } catch (e) { console.log("GOLDBEST failed " + e.message); } }, 900000); if (t.unref) t.unref(); }
-{ const flag = path.join(process.env.DATA_DIR || "./data", "goldsweep-v1.done"); const t = setTimeout(async () => { // one-time, read-only: every Gold rule alone and every 2- and 3-rule combo (all must agree) across entry minutes and sides, picked on the older 200 days and proven on the newest 100. Places no orders.
-  try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); if (!hist.coinOk("GOLD")) { console.log("GOLDSWEEP no gold history"); return; }
-    const per = 10, DAY = 86400, now = Date.now() / 1000, cut = now - 100 * DAY, t0 = Date.now(), r1 = (x) => Math.round(x * 10) / 10, HC = 4, smp = samplesWith("GOLD"), yld = () => new Promise((r) => setImmediate(r));
-    const kinds = Object.keys(KINDS).filter((k) => !["learner", "flip", "combo"].includes(k) && !(KINDS[k] && KINDS[k].admin) && DEF[k]), noExit = new Set(["dip", "panic", "rsi"]);
-    const run = (k, v, m) => { const tr = new Map(); backtest(smp, { kinds: [k], minutes: [m], kp: { [k]: { ...DEF[k], ...v } }, sides: "both", coin: "GOLD", days: 400, now: Date.now(), amount: 10000, sizeMode: "fixed", fixed: per, tpAbs: 0, flip: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0, onTrade: (cl, pnl, cost, kk, sd) => { if (!tr.has(cl)) tr.set(cl, [cl, pnl, cost, sd]); } }); return tr; };
-    const mem = new Map(); let runs = 0, over = false; const tooLong = (min) => Date.now() - t0 > min * 60000 || process.memoryUsage().heapUsed > 1.1e9;
-    // 1) default settings of every rule at every entry minute (these are also the members of the combos)
-    for (let m = 1; m <= 14 && !over; m++) for (const k of kinds) { if (tooLong(14)) { over = true; break; } try { const tr = run(k, {}, m); runs++; if (tr.size) mem.set(k + "|" + m, tr); } catch { } if (runs % 5 === 0) await yld(); }
-    const rows = []; // {name, n:kinds, m, tr}
-    for (const [key, tr] of mem) { const [k, m] = key.split("|"); rows.push({ nm: KINDS[k].label, ks: [k], v: {}, m: +m, tr }); }
-    // 2) band variants of each single rule
-    for (const k of kinds) { const d = DEF[k]; if (d.lo === undefined || d.hi === undefined) continue; const vars = [{ lo: Math.min(d.lo + 10, 90) }, { hi: Math.max(d.hi - 10, 10) }, { lo: Math.min(d.lo + 10, 90), hi: Math.max(d.hi - 10, 10) }, { lo: Math.min(d.lo + 20, 90) }]; for (const v of vars) for (let m = 1; m <= 14; m++) { if (tooLong(22)) { over = true; break; } try { const tr = run(k, v, m); runs++; if (tr.size) rows.push({ nm: KINDS[k].label, ks: [k], v, m, tr }); } catch { } if (runs % 5 === 0) await yld(); } if (over) break; }
-    const sg = (tr, sd) => { if (sd === "both") return tr; const o = new Map(); for (const [c, q] of tr) if (q[3] === sd) o.set(c, q); return o; };
-    const ev = (tr, from, to) => { let n = 0, w = 0, pnl = 0, cost = 0; for (const q of tr.values()) { if (q[0] < from || q[0] >= to) continue; n++; pnl += q[1]; cost += q[2] > 0 ? q[2] : per; if (q[1] > 0) w++; } return { n, win: n ? r1(w / n * 100) : null, roi: cost ? r1(pnl / cost * 100) : null, pnl: Math.round(pnl) }; };
-    const all = [], single = rows.length, push = (r, sd, tag) => { const tr = sg(r.tr, sd); if (tr.size < 20) return; const sel = ev(tr, 0, cut), hold = ev(tr, cut, 1e12); const need = r.ks.length === 1 ? [80, 25] : [60, 20]; if (sel.n < need[0] || hold.n < need[1]) return; all.push({ r, sd, sel, hold, tr }); };
-    for (const r of rows) for (const sd of ["both", "yes", "no"]) push(r, sd);
-    // 3) every 2- and 3-rule combo (all must pick the same side), default settings, same entry minute
-    const ck = kinds.filter((k) => !noExit.has(k)); let combos = 0, mDone = 0;
-    for (let m = 1; m <= 14; m++) { const have = ck.filter((k) => mem.has(k + "|" + m)); const inter = (a, b) => { const o = new Map(); const [s, l] = a.size <= b.size ? [a, b] : [b, a]; for (const [c, q] of s) { const z = l.get(c); if (z && z[3] === q[3]) o.set(c, q); } return o; };
-      for (let i = 0; i < have.length; i++) for (let j = i + 1; j < have.length; j++) { const t2 = inter(mem.get(have[i] + "|" + m), mem.get(have[j] + "|" + m)); combos++; if (t2.size >= 20) { const r = { nm: KINDS[have[i]].label + " + " + KINDS[have[j]].label, ks: [have[i], have[j]], v: {}, m, tr: t2 }; for (const sd of ["both", "yes", "no"]) push(r, sd); for (let l = j + 1; l < have.length; l++) { const t3 = inter(t2, mem.get(have[l] + "|" + m)); combos++; if (t3.size >= 20) { const r3 = { nm: r.nm + " + " + KINDS[have[l]].label, ks: [...r.ks, have[l]], v: {}, m, tr: t3 }; for (const sd of ["both", "yes", "no"]) push(r3, sd); } } } }
-      mDone = m; await yld(); if (tooLong(40)) break; }
-    const grp = (len) => all.filter((q) => q.r.ks.length === len), pos = (g) => g.filter((q) => q.sel.roi > 0).sort((a, b) => b.sel.roi - a.sel.roi);
-    console.log("GOLDSWEEP-0 " + JSON.stringify({ runs, singleRows: single, combosChecked: combos, comboMinutesDone: mDone, scored: all.length, kinds: kinds.length, per, history: smp.length, secs: Math.round((Date.now() - t0) / 1000), cutShort: over }));
-    for (const len of [1, 2, 3]) { const g = grp(len), p = pos(g); console.log("GOLDSWEEP-BASE-" + len + " " + JSON.stringify({ scored: g.length, avgSelRoi: g.length ? r1(g.reduce((a, q) => a + q.sel.roi, 0) / g.length) : null, avgHoldAll: g.length ? r1(g.reduce((a, q) => a + q.hold.roi, 0) / g.length) : null, pctHoldPositiveAll: g.length ? r1(g.filter((q) => q.hold.roi > 0).length / g.length * 100) : null, positiveOnSelection: p.length, avgHoldOfSelected: p.length ? r1(p.reduce((a, q) => a + q.hold.roi, 0) / p.length) : null, pctHoldPositiveSelected: p.length ? r1(p.filter((q) => q.hold.roi > 0).length / p.length * 100) : null, top25AvgSel: p.length ? r1(p.slice(0, 25).reduce((a, q) => a + q.sel.roi, 0) / Math.min(25, p.length)) : null, top25AvgHold: p.length ? r1(p.slice(0, 25).reduce((a, q) => a + q.hold.roi, 0) / Math.min(25, p.length)) : null })); }
-    const nm = (q) => q.r.nm + " " + JSON.stringify(q.r.v) + " min " + q.r.m + " side " + q.sd, tf = (q, d) => ev(q.tr, now - d * DAY, 1e12);
-    for (const len of [1, 2, 3]) pos(grp(len)).slice(0, 8).forEach((q, i) => console.log("GOLDSWEEP-TOP" + len + "-" + (i + 1) + " " + JSON.stringify({ rule: nm(q), selection: q.sel, holdout: q.hold, d30: tf(q, 30), d60: tf(q, 60), d90: tf(q, 90), expectedRealRoi: r1((q.hold.roi || 0) - HC) })));
-    const both = all.filter((q) => q.sel.roi > 0 && q.hold.roi > 0).sort((a, b) => Math.min(a.sel.roi, a.hold.roi) - Math.min(b.sel.roi, b.hold.roi)).reverse();
-    console.log("GOLDSWEEP-BOTH " + JSON.stringify({ positiveInBoth: both.length }));
-    both.slice(0, 8).forEach((q, i) => console.log("GOLDSWEEP-BOTHPICK-" + (i + 1) + " " + JSON.stringify({ rule: nm(q), selection: q.sel, holdout: q.hold, d30: tf(q, 30), d90: tf(q, 90) })));
-    console.log("GOLDSWEEP-DONE " + JSON.stringify({ secs: Math.round((Date.now() - t0) / 1000) }));
-  } catch (e) { console.log("GOLDSWEEP failed " + e.message); } }, 120000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "btcstack-v1.done"); const t = setTimeout(async () => { // one-time, read-only: BUILD new Bitcoin stacks (3 new bots each) from every rule type, picked on the older 200 days and proven on the newest 100. Places no orders.
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const per = 10, DAY = 86400, now = Date.now() / 1000, cut = now - 100 * DAY, t0 = Date.now(), r1 = (x) => Math.round(x * 10) / 10, HC = 4, smp = samplesWith("BTC");
     const kinds = Object.keys(KINDS).filter((k) => !["learner", "flip", "combo"].includes(k) && !(KINDS[k] && KINDS[k].admin) && DEF[k]), cands = [], seen = new Set();
@@ -1621,19 +1556,20 @@ let dayStop = null; const dsLoad = () => { if (!dayStop) { try { dayStop = JSON.
 const dsSave = () => { try { fs.writeFileSync(DAYSTOP_FILE(), JSON.stringify(dsLoad())); } catch {} };
 const dsHitToday = () => { const d = dsLoad(); return !!((d.target > 0 || d.loss > 0) && d.hit && d.hit.day === etDay()); };
 const dsOwner = () => { const o = users.userList().find((u) => users.isOwner(u.uid)); return o ? o.uid : null; };
-async function dsToday() { let stack = 0; const ow = dsOwner(); if (ow) { try { const p = await liveFor(ow).pnl(40000); if (p && Number.isFinite(p.day)) stack = p.day; } catch {} } const combo = cbLiveToday().pnl; return { stack: Math.round(stack * 100) / 100, combo, combined: Math.round((stack + combo) * 100) / 100 }; }
+async function dsToday() { let stack = 0, weather = 0; const ow = dsOwner(); if (ow) { try { const p = await liveFor(ow).pnl(40000); if (p && Number.isFinite(p.day)) stack = p.day; } catch {} try { const w = wxGet(); if (w) weather = w.pnlToday(); } catch {} } const combo = cbLiveToday().pnl; return { stack: Math.round(stack * 100) / 100, combo, weather, combined: Math.round((stack + combo + weather) * 100) / 100 }; }
+const wxStop = (on) => { try { const w = wxGet(); if (w) w.setDayStop(on); } catch {} };
 let dsBusy = false;
 async function dsCheck() {
   if (dsBusy) return; dsBusy = true;
   try {
-    const d = dsLoad(), ow = dsOwner(); if (!ow) return; const L = liveFor(ow), un = () => { d.hit = null; dsSave(); try { L.setDayStop(false); } catch {} };
+    const d = dsLoad(), ow = dsOwner(); if (!ow) return; const L = liveFor(ow), un = () => { d.hit = null; dsSave(); try { L.setDayStop(false); } catch {} wxStop(false); };
     if (!(d.target > 0) && !(d.loss > 0)) { if (d.hit) un(); return; }
     const t = await dsToday(), day = etDay();
     if (d.hit && d.hit.day !== day) un(); // a new day starts fresh
     if (d.hit) { const h = d.hit; // a stop stays on for the day, unless its own limit was changed to one that today's total has not reached
       if (h.kind === "loss" ? (!(d.loss > 0) || (h.limit !== d.loss && t.combined > -d.loss)) : (!(d.target > 0) || (h.limit !== d.target && t.combined < d.target))) { un(); console.log("DAYSTOP resumed: limit changed"); } else return; }
     const kind = d.target > 0 && t.combined >= d.target ? "profit" : d.loss > 0 && t.combined <= -d.loss ? "loss" : null;
-    if (kind) { d.hit = { day, at: Date.now(), combined: t.combined, kind, limit: kind === "loss" ? d.loss : d.target }; dsSave(); try { L.setDayStop(true); } catch {} console.log("DAYSTOP hit " + JSON.stringify({ kind, target: d.target, loss: d.loss, ...t })); }
+    if (kind) { d.hit = { day, at: Date.now(), combined: t.combined, kind, limit: kind === "loss" ? d.loss : d.target }; dsSave(); try { L.setDayStop(true); } catch {} wxStop(true); console.log("DAYSTOP hit " + JSON.stringify({ kind, target: d.target, loss: d.loss, ...t })); }
   } catch {} finally { dsBusy = false; }
 }
 { const t = setInterval(() => { dsCheck(); }, 10000); if (t.unref) t.unref(); }
@@ -2072,7 +2008,7 @@ const dlQ = []; let dlBusy = false; // started downloads run one at a time, to s
 const dlJob = (c) => (c.startsWith("SPORTS:") ? sports.run(365, 2500, true, c.slice(7)) : c === "BTC" ? hist.keepBtc(true) : hist.keepCoin(c, true));
 const anyDl = () => ["BTC", ...ALT].some((c) => { const d = hist.deepInfoFor(c), k = hist.keep[c]; return d.status === "running" || (k && k.status === "running") || (c === "BTC" && hist.state.status === "running"); }) || sports.state.status === "running";
 async function dlPump() { if (dlBusy) return; dlBusy = true; try { while (dlQ.length) { for (let i = 0; i < 360 && anyDl(); i++) await new Promise((r) => setTimeout(r, 5000)); if (!dlQ.length) break; const c = dlQ.shift(); try { await dlJob(c); } catch (e) { console.error("download", c, e.message || e); } } } finally { dlBusy = false; } }
-const dlEnqueue = (c) => { if (!c.startsWith("SPORTS:")) hist.forceDeepFor(c); if (!dlQ.includes(c)) dlQ.push(c); dlPump(); };
+const dlEnqueue = (c) => { if (hist.grp(c) === "comm") return; /* commodity downloads are retired */ if (!c.startsWith("SPORTS:")) hist.forceDeepFor(c); if (!dlQ.includes(c)) dlQ.push(c); dlPump(); };
 const dlRows = (mode) => {
   const D = 86400000, dayStart = Math.floor((Date.now() - 5 * 3600000) / D) * D + 5 * 3600000, rows = [];
   for (const c of dlCoins(mode)) {
@@ -2096,9 +2032,6 @@ app.post("/api/admin/downloads/start", users.requireOwner, (req, res) => { // bo
   else { if (m === "sports") sports.resume(); else hist.resumeDownloads(m); for (const x of dlRows(m)) if (x.needs && !x.running) dlEnqueue(x.coin); }
   res.json(dlInfo(m));
 });
-// one-time: after a deploy, start every commodity download that still needs data (flag file stops it repeating on later restarts)
-{ const flag = path.join(process.env.DATA_DIR || "./data", "comm-dl-v4.done");
-  if (!fs.existsSync(flag)) setTimeout(() => { try { fs.mkdirSync(path.dirname(flag), { recursive: true }); fs.writeFileSync(flag, String(Date.now())); hist.resumeDownloads("comm"); const rows = dlRows("comm"); console.log("COMM-DL start", rows.map((x) => x.coin + ":" + (x.needs || "ok")).join(" ")); for (const x of rows) if (x.needs && !x.running) dlEnqueue(x.coin); } catch (e) { console.error("COMM-DL", e.message || e); } }, 90000); }
 app.get("/api/admin/streak/data", users.requireOwner, (req, res) => {
   const nc = stk.nextClose(), codes = Object.keys(hist.COINS).filter((c) => !COMM_SIDE.has(c));
   res.json({ nc, alerts: { on: SA.on, n: SA.n, coins: SA.coins }, log: (SA.log || []).slice(-15).reverse(),
@@ -2656,6 +2589,9 @@ app.get("/api/me/balance", users.requireUser, wrap(async (req, res) => { // live
     const rows = []; for (const b of cbLoad()) if (b.uid === req.uid && b.mode === "live") for (const x of b.bets || []) if (x.status === "done" && Number.isFinite(Number(x.pnl)) && x.closeAt) rows.push({ last_updated_ts: new Date(x.closeAt).toISOString(), realized_pnl_dollars: x.pnl, fees_paid_dollars: 0 });
     if (rows.length) { const cp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(cp)) p[k] = Math.round(((Number(p[k]) || 0) + cp[k]) * 100) / 100; }
   } catch (e) { /* keep the stack-bot figure */ }
+  try { // admin only: settled weather bets count in the menu's profit too
+    if (users.isOwner(req.uid)) { const w = wxGet(), rows = w ? w.settledRows() : []; if (rows.length) { const wp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(wp)) p[k] = Math.round(((Number(p[k]) || 0) + wp[k]) * 100) / 100; } }
+  } catch (e) { /* keep the figure without weather */ }
   res.json({ since, connected: true, owner: users.isOwner(req.uid), live: !!v.armed, inTrade: !!v.armed && Number(v.openCost) > 0, paper: paperRunning(req.uid), botId: v.botId || null, botIds: v.botIds || [], armed: !!v.armed, balance: v.balance, stale: !!v.stale, error: v.error || null, pnl: p, fills: (v.orders || []).filter((o) => o.filled > 0).slice(0, 10).map((o) => ({ t: o.t, ticker: o.ticker, side: o.side, filled: o.filled, bot: o.bot })) });
 }));
 app.post("/api/live/config", users.requireUser, wrap((req, res) => { const b = req.body || {}; for (const id of [...(Array.isArray(b.botIds) ? b.botIds : []), ...(b.botId ? [b.botId] : [])]) if (id && !followable(req.uid, id)) throw new Error("Pick only bots from the list."); if (!users.isOwner(req.uid)) { delete b.flipGuard; delete b.ddPause; delete b.skip98; delete b.half91; } liveFor(req.uid).config(b); res.json({ ok: true }); }));
