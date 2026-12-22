@@ -1045,6 +1045,11 @@ function wxGet() {
 }
 { const t = setTimeout(() => { try { const w = wxGet(); if (w) w.start(); } catch (e) { console.log("WEATHER start failed " + e.message); } }, 20000); if (t.unref) t.unref(); }
 app.get("/api/weather", users.requireOwner, (_req, res) => { const w = wxGet(); res.json(w ? w.view() : { error: "No admin account." }); });
+import * as wbt from "./weatherbt.js";
+app.get("/api/weather/bt", users.requireOwner, (_req, res) => res.json({ info: wbt.histInfo(), dl: wbt.dlState, defaults: wbt.DEFAULTS }));
+app.post("/api/weather/bt/download", users.requireOwner, (req, res) => { wbt.download(Math.min(120, Math.max(7, Number((req.body || {}).days) || 45))); res.json({ info: wbt.histInfo(), dl: wbt.dlState }); });
+app.post("/api/weather/bt/run", users.requireOwner, (req, res) => { try { const d = wbt.loadAll(); if (!wbt.histInfo().total) return res.json({ error: "Download the history first." }); res.json({ result: wbt.simulate(d, (req.body || {}).params || {}) }); } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });
+app.post("/api/weather/bt/best", users.requireOwner, (_req, res) => { try { if (!wbt.histInfo().total) return res.json({ error: "Download the history first." }); res.json({ best: wbt.sweep(wbt.loadAll()) }); } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });
 app.post("/api/weather/config", users.requireOwner, express.json(), (req, res) => { const w = wxGet(); if (!w) return res.status(400).json({ error: "No admin account." }); res.json(w.config(req.body || {})); });
 import { createCopy } from "./copy.js";
 const copyT = createCopy({ liveFor }); copyT.start();

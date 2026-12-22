@@ -565,3 +565,21 @@ test("Stack rules: skip98 and half91 are real options on the live bot", async ()
   L.config({ skip98: true, half91: true, slip: 5 });
   assert.equal(L.state.skip98, true); assert.equal(L.state.half91, true); assert.equal(L.state.slip, 5);
 });
+
+// ---- weather backtester ----
+test("Weather backtest: local times convert, replay buys the right side, sweep ranks by the worse half", async () => {
+  const wb = await import("../weatherbt.js");
+  assert.equal(new Date(wb.localToUtc(2026, 12, 20, 13, "America/New_York")).toISOString(), "2026-12-20T18:00:00.000Z");
+  assert.equal(wb.dayOfTicker("KXHIGHNY-26DEC20-B47.5"), "2026-12-20");
+  const days = {};
+  for (let k = 0; k < 20; k++) {
+    const d = new Date(Date.UTC(2026, 9, 1 + k)).toISOString().slice(0, 10), [y, mo, dd] = d.split("-").map(Number), high = 50 + (k % 5), ts = (h) => wb.localToUtc(y, mo, dd, h, "America/New_York") / 1000;
+    const base = Array.from({ length: 24 }, (_, h) => high - 8 + 8 * Math.exp(-((h - 15) ** 2) / 20)), m = [];
+    for (let lo = high - 6; lo <= high + 6; lo += 2) { const won = high >= lo && high <= lo + 1 ? 1 : 0, px = won ? 40 : 6; m.push({ t: "x" + lo, lo, hi: lo + 1, won, c: Array.from({ length: 24 }, (_, h) => [ts(h), px - 1, px + 1]) }); }
+    days[d] = { high, obs: base, fc: base, m };
+  }
+  const data = { KXHIGHNY: { series: "KXHIGHNY", days } }, r = wb.simulate(data, { hour: 13 });
+  assert.ok(r.bets > 0 && r.pnl > 0, "a cheap right bracket is bought and wins");
+  const sw = wb.sweep(data, 5); assert.ok(sw.tested > 100 && sw.top.length > 0);
+  const sc = (x) => Math.min(x.older.pnl, x.newer.pnl); for (let i = 1; i < sw.top.length; i++) assert.ok(sc(sw.top[i - 1]) >= sc(sw.top[i]), "sorted by the worse half");
+});

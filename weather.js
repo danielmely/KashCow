@@ -46,8 +46,8 @@ export function bracketProb(lo, hi, mu, sigma, obsMax) {
   return Math.min(1, Math.max(0, (cdf(b) - cdf(a)) / den));
 }
 // model for one city today: {mu, sigma, obsMax}
-export function modelFor({ hours, obs, nowH }) {
-  const fcAll = hours.length ? Math.max(...hours.map((x) => x.t)) : null, fcLeft = hours.filter((x) => x.h >= Math.floor(nowH)).map((x) => x.t), fcFut = fcLeft.length ? Math.max(...fcLeft) : null, BIAS = 0.6;
+export function modelFor({ hours, obs, nowH, bias = 0.6 }) {
+  const fcAll = hours.length ? Math.max(...hours.map((x) => x.t)) : null, fcLeft = hours.filter((x) => x.h >= Math.floor(nowH)).map((x) => x.t), fcFut = fcLeft.length ? Math.max(...fcLeft) : null, BIAS = bias;
   const obsMax = obs && obs.length ? Math.max(...obs) : null;
   let mu = null;
   if (obsMax != null) mu = nowH >= 19 || fcFut == null ? obsMax + 0.5 : Math.max(obsMax + 0.5, fcFut + BIAS);
@@ -110,7 +110,7 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     let st = stCache[c[0]]; if (!st) { const mm = /\(CLI(\w{3})\)/.exec((ms[0].rules_primary || "")); st = mm ? (mm[1] === "NYC" ? "KNYC" : "K" + mm[1]) : null; stCache[c[0]] = st; }
     const [fc, ob] = await Promise.all([forecast(c).catch(() => null), st ? readings(c, st, p) : Promise.resolve(null)]);
     const iso = `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`, hours = (fc || []).filter((x) => x.date === iso);
-    const model = modelFor({ hours, obs: ob, nowH: p.h });
+    const model0 = modelFor({ hours, obs: ob, nowH: p.h, bias: S.bias ?? 0.6 }), model = model0 && { ...model0, sigma: model0.sigma * (S.sigmaMult ?? 1) };
     if (!model) { S.last[c[0]] = { name: c[1], note: "no forecast", t: now() }; return; }
     const rows = [];
     for (const m of ms) {
@@ -122,10 +122,10 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     }
     S.last[c[0]] = { name: c[1], t: now(), mu: Math.round(model.mu * 10) / 10, sigma: model.sigma, obsMax: model.obsMax, station: st, rows: rows.map((r) => ({ label: r.label, p: Math.round(r.p * 100), ya: r.ya, na: r.na, ev: Math.round(Math.max(r.evY, r.evN)) })).sort((a, b) => b.ev - a.ev).slice(0, 6) };
     if (!S.armed || (S.pauseUntil && now() < S.pauseUntil)) return;
-    if (p.h < 6 || p.h > 22.5) return; // overnight the market is quiet and readings are stale
+    if (p.h < (S.fromH ?? 6) || p.h > (S.toH ?? 22.5)) return; // overnight the market is quiet and readings are stale
     for (const r of rows.sort((a, b) => Math.max(b.evY, b.evN) - Math.max(a.evY, a.evN))) {
       const side = r.evY >= r.evN ? "yes" : "no", e = side === "yes" ? r.evY : r.evN, ask = side === "yes" ? r.ya : r.na, win = side === "yes" ? r.p : 1 - r.p, size = side === "yes" ? r.yz : r.nz;
-      if (e < S.edge || e > 40 || win < 0.55 || ask > 93 || ask < 5) continue; // too thin, suspiciously large (likely bad data), not likely enough, or a price extreme
+      if (e < S.edge || e > 40 || win < (S.minWin ?? 0.55) || ask > 93 || ask < 5) continue; // too thin, suspiciously large (likely bad data), not likely enough, or a price extreme
       if (S.bets.some((b) => b.ticker === r.ticker && b.side === side && b.status !== "nofill" && b.status !== "error")) continue;
       if (S.bets.some((b) => b.ticker === r.ticker && b.side !== side && b.filled > 0)) continue;
       if (lossToday() >= S.dayLoss) { if (S.stopNote !== todayET()) { S.stopNote = todayET(); ev(`Weather bots paused for today: the $${S.dayLoss} daily loss limit was reached.`); } return; }
@@ -162,7 +162,7 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
   function config(c) {
     const num = (x, lo, hi) => (Number.isFinite(Number(x)) ? Math.min(hi, Math.max(lo, Number(x))) : null);
     if (c.armed != null) { S.armed = !!c.armed; if (S.armed) S.pauseUntil = 0; ev(S.armed ? "Weather bots turned on." : "Weather bots turned off."); }
-    for (const [k, lo, hi] of [["stake", 1, 100], ["edge", 3, 30], ["cityDay", 1, 500], ["maxOpen", 1, 2000], ["dayLoss", 1, 2000]]) if (c[k] != null) { const v = num(c[k], lo, hi); if (v != null) S[k] = v; }
+    for (const [k, lo, hi] of [["sigmaMult", 0.3, 3], ["bias", -3, 3], ["minWin", 0.3, 0.95], ["fromH", 0, 23], ["toH", 1, 24], ["stake", 1, 100], ["edge", 3, 30], ["cityDay", 1, 500], ["maxOpen", 1, 2000], ["dayLoss", 1, 2000]]) if (c[k] != null) { const v = num(c[k], lo, hi); if (v != null) S[k] = v; }
     save(); return view();
   }
   function report() { // results by city, by day and by side, from settled weather bets
@@ -176,7 +176,7 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
   }
   function view() {
     const settled = S.bets.filter((b) => b.status === "settled"), day = todayET(), td = settled.filter((b) => todayET(b.settledAt) === day), sum = (a) => Math.round(a.reduce((x, b) => x + b.pnl, 0)) / 100;
-    return { armed: S.armed, stake: S.stake, edge: S.edge, cityDay: S.cityDay, maxOpen: S.maxOpen, dayLoss: S.dayLoss, pausedUntil: S.pauseUntil && S.pauseUntil > now() ? S.pauseUntil : null, open: openCents() / 100, openN: S.bets.filter((b) => b.status === "open").length, wins: settled.filter((b) => b.won).length, losses: settled.filter((b) => !b.won).length, pnl: sum(settled), today: sum(td), since: S.since, cities: S.last, report: report(), bets: S.bets.slice(0, 30), events: S.events.slice(0, 20) };
+    return { armed: S.armed, sigmaMult: S.sigmaMult ?? 1, bias: S.bias ?? 0.6, minWin: S.minWin ?? 0.55, fromH: S.fromH ?? 6, toH: S.toH ?? 22.5, stake: S.stake, edge: S.edge, cityDay: S.cityDay, maxOpen: S.maxOpen, dayLoss: S.dayLoss, pausedUntil: S.pauseUntil && S.pauseUntil > now() ? S.pauseUntil : null, open: openCents() / 100, openN: S.bets.filter((b) => b.status === "open").length, wins: settled.filter((b) => b.won).length, losses: settled.filter((b) => !b.won).length, pnl: sum(settled), today: sum(td), since: S.since, cities: S.last, report: report(), bets: S.bets.slice(0, 30), events: S.events.slice(0, 20) };
   }
   let timer = null;
   const start = () => { if (timer) return; timer = setInterval(() => tick().catch(() => {}), 60000); if (timer.unref) timer.unref(); setTimeout(() => tick().catch(() => {}), 15000).unref?.(); };
