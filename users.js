@@ -89,7 +89,7 @@ export const requireOwner = (req, res, next) => requireUser(req, res, () => (isO
 export const userList = () => Object.values(load().users).map((u) => ({ uid: u.id, email: u.email, nick: u.nick || "", created: u.created || null, lastSeen: lastSeen(u.id), hasKey: !!u.kalshi, tester: !!u.testerView, banned: !!u.banned }));
 const NAME_WAIT = 90 * 86400000; // everyone but the admin: one name change every 90 days
 export const chatProfile = (uid) => { const u = load().users[uid]; return u ? { name: u.chatName || "", since: u.created || null, canChangeAt: isOwner(uid) || !u.chatNameAt ? 0 : u.chatNameAt + NAME_WAIT } : null; };
-const PREF_KEY = /^(kc_dash_(order|pins|hide)(_comm)?|kc_cb_order)$/;
+const PREF_KEY = /^(kc_dash_(order|pins|hide)(_[a-z]+)?|kc_cb_order)$/;
 export const getPrefs = (uid) => { const x = load().users[uid]; return x && x.prefs ? x.prefs : {}; };
 export function setPrefs(uid, p) {
   const x = load().users[uid]; if (!x || !p || typeof p !== "object") return null; const out = {};
