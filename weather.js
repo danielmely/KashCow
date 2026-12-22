@@ -165,9 +165,18 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     for (const [k, lo, hi] of [["stake", 1, 100], ["edge", 3, 30], ["cityDay", 1, 500], ["maxOpen", 1, 2000], ["dayLoss", 1, 2000]]) if (c[k] != null) { const v = num(c[k], lo, hi); if (v != null) S[k] = v; }
     save(); return view();
   }
+  function report() { // results by city, by day and by side, from settled weather bets
+    const st = S.bets.filter((b) => b.status === "settled"), r2 = (x) => Math.round(x) / 100, city = {}, day = {}, side = { yes: { n: 0, w: 0, pnl: 0 }, no: { n: 0, w: 0, pnl: 0 } };
+    for (const b of st) {
+      const m = /^KXHIGH(\w+?)-/.exec(b.ticker), cn = m ? m[1] : "?", d = todayET(b.settledAt), add = (o) => { o.n++; if (b.won) o.w++; o.pnl += b.pnl; };
+      add(city[cn] ||= { n: 0, w: 0, pnl: 0 }); add(day[d] ||= { n: 0, w: 0, pnl: 0 }); add(side[b.side]);
+    }
+    const fin = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { n: v.n, w: v.w, pnl: r2(v.pnl) }]));
+    return { city: fin(city), day: Object.entries(fin(day)).sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 21), side: fin(side), recent: S.bets.filter((b) => b.filled > 0).slice(0, 60) };
+  }
   function view() {
     const settled = S.bets.filter((b) => b.status === "settled"), day = todayET(), td = settled.filter((b) => todayET(b.settledAt) === day), sum = (a) => Math.round(a.reduce((x, b) => x + b.pnl, 0)) / 100;
-    return { armed: S.armed, stake: S.stake, edge: S.edge, cityDay: S.cityDay, maxOpen: S.maxOpen, dayLoss: S.dayLoss, pausedUntil: S.pauseUntil && S.pauseUntil > now() ? S.pauseUntil : null, open: openCents() / 100, openN: S.bets.filter((b) => b.status === "open").length, wins: settled.filter((b) => b.won).length, losses: settled.filter((b) => !b.won).length, pnl: sum(settled), today: sum(td), since: S.since, cities: S.last, bets: S.bets.slice(0, 30), events: S.events.slice(0, 20) };
+    return { armed: S.armed, stake: S.stake, edge: S.edge, cityDay: S.cityDay, maxOpen: S.maxOpen, dayLoss: S.dayLoss, pausedUntil: S.pauseUntil && S.pauseUntil > now() ? S.pauseUntil : null, open: openCents() / 100, openN: S.bets.filter((b) => b.status === "open").length, wins: settled.filter((b) => b.won).length, losses: settled.filter((b) => !b.won).length, pnl: sum(settled), today: sum(td), since: S.since, cities: S.last, report: report(), bets: S.bets.slice(0, 30), events: S.events.slice(0, 20) };
   }
   let timer = null;
   const start = () => { if (timer) return; timer = setInterval(() => tick().catch(() => {}), 60000); if (timer.unref) timer.unref(); setTimeout(() => tick().catch(() => {}), 15000).unref?.(); };
