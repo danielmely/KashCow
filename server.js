@@ -1028,7 +1028,7 @@ function wxGet() {
   return wxBot;
 }
 { const t = setTimeout(() => { try { const w = wxGet(); if (w) w.start(); } catch (e) { console.log("WEATHER start failed " + e.message); } }, 20000); if (t.unref) t.unref(); }
-app.get("/api/weather", users.requireOwner, (_req, res) => { const w = wxGet(); res.json(w ? w.view() : { error: "No admin account." }); });
+app.get("/api/weather", users.requireOwner, (req, res) => { const w = wxGet(); res.json(w ? w.view(req.query.bot) : { error: "No admin account." }); });
 import * as wbt from "./weatherbt.js";
 import { CITIES_LOW } from "./weather.js";
 const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && req.body.kind) || "") === "low" ? { low: true, list: CITIES_LOW, tag: "-low" } : { low: false, list: undefined, tag: "" });
@@ -1038,9 +1038,9 @@ const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && re
     r.top.forEach((x, i) => console.log("WXSWEEP-TOP-" + (i + 1) + " " + JSON.stringify({ p: x.params, bets: x.bets, winRate: x.winRate, pnl: x.pnl, roi: x.roi, older: x.older, newer: x.newer }))); console.log("WXSWEEP-CITY " + JSON.stringify(r.top[0] ? r.top[0].city : {})); console.log("WXSWEEP-DONE");
   } catch (e) { wxSweeping = false; console.log("WXSWEEP failed " + e.message); } }, 60000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "wxlow-v1.done"); const t = setTimeout(async () => { // one-time: download the daily-low history, then search settings on it. Logs LOWSWEEP lines; places no orders.
-  try { if (fs.existsSync(flag)) return; while (wbt.dlState.running) await new Promise((r) => setTimeout(r, 5000)); fs.writeFileSync(flag, "1");
+  try { if (fs.existsSync(flag)) return; while (wbt.dlState.running) await new Promise((r) => setTimeout(r, 5000)); // the flag is written only when everything finished, so a restart resumes the download (saved days are skipped)
     wbt.download(60, CITIES_LOW, true); await new Promise((r) => setTimeout(r, 3000)); while (wbt.dlState.running) await new Promise((r) => setTimeout(r, 5000));
-    const info = wbt.histInfo(CITIES_LOW); console.log("LOWSWEEP-0 " + JSON.stringify({ cityDays: info.total, cities: Object.values(info.cities).map((c) => c.name + ":" + c.days + (c.from ? " " + c.from + ".." + c.to : "")), log: wbt.dlState.log })); if (!info.total) return;
+    const info = wbt.histInfo(CITIES_LOW); console.log("LOWSWEEP-0 " + JSON.stringify({ cityDays: info.total, cities: Object.values(info.cities).map((c) => c.name + ":" + c.days + (c.from ? " " + c.from + ".." + c.to : "")), log: wbt.dlState.log })); if (!info.total) return; fs.writeFileSync(flag, "1");
     wxSweeping = true; let r; try { r = await wbt.sweepFull(wbt.loadAll(CITIES_LOW), 25, undefined, undefined, CITIES_LOW, "-low"); } finally { wxSweeping = false; }
     console.log("LOWSWEEP-1 " + JSON.stringify({ tried: r.tested, of: r.grid, positiveBothHalves: r.positiveBothHalves, avgPnl: r.avgPnl, byHourAvg: r.byHour, current: { bets: r.base.bets, winRate: r.base.winRate, pnl: r.base.pnl, older: r.base.older, newer: r.base.newer } }));
     r.top.forEach((x, i) => console.log("LOWSWEEP-TOP-" + (i + 1) + " " + JSON.stringify({ p: x.params, bets: x.bets, winRate: x.winRate, pnl: x.pnl, roi: x.roi, older: x.older, newer: x.newer }))); console.log("LOWSWEEP-CITY " + JSON.stringify(r.top[0] ? r.top[0].city : {})); console.log("LOWSWEEP-DONE");

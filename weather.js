@@ -66,6 +66,10 @@ export function modelFor({ hours, obs, nowH, bias = 0.6 }) {
 }
 export function createWeather({ api, state = loadWeather(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now(), getJson = async (url) => { const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(url.split("?")[0].slice(-40) + " " + r.status); return r.json(); }, tell = () => {} }) {
   const S = state; if (!Array.isArray(S.bets)) S.bets = []; if (!Array.isArray(S.events)) S.events = [];
+  // up to five separate bots, each with its own settings, bets and loss limit (they may overlap); the first one carries the settings the single bot used to have
+  const MAXBOTS = 5, BOTK = [["sigmaMult", 1], ["bias", 0.6], ["minWin", 0.55], ["fromH", 6], ["toH", 22.5], ["stake", 3], ["edge", 8], ["cityDay", 9], ["maxOpen", 40], ["dayLoss", 20]];
+  if (!Array.isArray(S.bots) || !S.bots.length) { const b = { id: 1, name: "Bot 1", armed: !!S.armed, cities: Array.isArray(S.cities) ? S.cities : undefined }; for (const [k, d] of BOTK) b[k] = S[k] ?? d; S.bots = [b]; S.nextBot = 2; }
+  const botOf = (id) => S.bots.find((b) => b.id === Number(id)) || S.bots[0], mineOf = (B) => S.bets.filter((b) => (b.bot || 1) === B.id), tag = (B) => (B.id > 1 || S.bots.length > 1 ? B.name + ": " : "");
   const save = () => persist(S), ev = (msg) => { S.events.unshift({ t: now(), msg }); S.events.length = Math.min(S.events.length, 80); save(); };
   const fcCache = {}, obsCache = {}, mkCache = {}, stCache = {};
   const cents = (d) => (d == null || d === "" ? null : Math.round(Number(d) * 100));
@@ -91,24 +95,24 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     for (let i = 0; i < 4 && !j; i++) { try { j = await api.get(`/markets?series_ticker=${k}&status=open&limit=200`); if (!j || !Array.isArray(j.markets)) j = null; } catch (e) { err = e; j = null; } if (!j) { try { j = await getJson(`${BASE}/markets?series_ticker=${k}&status=open&limit=200`); } catch (e2) { err = e2; j = null; } } if (!j) await sleep(1500 * (i + 1)); }
     if (!j) throw err || new Error("markets unavailable"); mkCache[k] = { t: now(), v: j.markets || [] }; return mkCache[k].v;
   }
-  const openCents = () => S.bets.filter((b) => b.status === "open").reduce((a, b) => a + b.cost, 0);
+  const openCents = (B) => (B ? mineOf(B) : S.bets).filter((b) => b.status === "open").reduce((a, b) => a + b.cost, 0);
   const todayET = (ms = now()) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const lossToday = () => { let l = 0; for (const b of S.bets) if (b.status === "settled" && todayET(b.settledAt) === todayET() && b.pnl < 0) l += -b.pnl; return l; };
-  const cityDayCost = (ticker) => { const ev0 = ticker.split("-").slice(0, 2).join("-"); return S.bets.filter((b) => b.ticker.startsWith(ev0 + "-") && b.status !== "error").reduce((a, b) => a + b.cost, 0); };
-  async function order(m, side, ask, count, model) {
+  const lossToday = (B) => { let l = 0; for (const b of mineOf(B)) if (b.status === "settled" && todayET(b.settledAt) === todayET() && b.pnl < 0) l += -b.pnl; return l; };
+  const cityDayCost = (ticker, B) => { const ev0 = ticker.split("-").slice(0, 2).join("-"); return mineOf(B).filter((b) => b.ticker.startsWith(ev0 + "-") && b.status !== "error").reduce((a, b) => a + b.cost, 0); };
+  async function order(m, side, ask, count, model, B) {
     const limit = Math.min(99, ask + 1), yesPrice = side === "yes" ? limit : 100 - limit;
-    const body = { ticker: m.ticker, client_order_id: `kc_wx_${m.ticker}_${side}`.slice(0, 64), side: side === "yes" ? "bid" : "ask", count: String(count), price: (yesPrice / 100).toFixed(2), time_in_force: "immediate_or_cancel", self_trade_prevention_type: "taker_at_cross" };
-    const rec = { t: now(), ticker: m.ticker, side, wanted: count, limit, saw: ask, p: Math.round(model.p * 1000) / 1000, close: Date.parse(m.close_time) || null, filled: 0, cost: 0, status: "open" };
+    const body = { ticker: m.ticker, client_order_id: (B.id === 1 ? `kc_wx_${m.ticker}_${side}` : `kc_wx${B.id}_${m.ticker}_${side}`).slice(0, 64), side: side === "yes" ? "bid" : "ask", count: String(count), price: (yesPrice / 100).toFixed(2), time_in_force: "immediate_or_cancel", self_trade_prevention_type: "taker_at_cross" };
+    const rec = { t: now(), bot: B.id, ticker: m.ticker, side, wanted: count, limit, saw: ask, p: Math.round(model.p * 1000) / 1000, close: Date.parse(m.close_time) || null, filled: 0, cost: 0, status: "open" };
     try {
       const o = (await api.post("/portfolio/events/orders", body)) || {}, f = Number(o.fill_count) || 0, avg = Number(o.average_fill_price);
       rec.filled = f; rec.cost = f > 0 && Number.isFinite(avg) ? Math.round(f * (side === "yes" ? avg : 1 - avg) * 100) : 0;
       if (!(f > 0)) rec.status = "nofill";
-      ev(`Weather ${side.toUpperCase()} ${m.ticker}: ${count} at up to ${limit}¢ (model ${Math.round(model.p * 100)}% yes) → ${f > 0 ? "filled " + f : "no fill"}.`);
+      ev(`${tag(B)}Weather ${side.toUpperCase()} ${m.ticker}: ${count} at up to ${limit}¢ (model ${Math.round(model.p * 100)}% yes) → ${f > 0 ? "filled " + f : "no fill"}.`);
       if (f > 0) { try { tell("trade", `🌤️ ${side.toUpperCase()} ${m.ticker.replace("KXHIGH", "")} $${(rec.cost / 100).toFixed(2)}`); } catch {} }
     } catch (e) {
       const msg = String(e.message || e); rec.status = /HTTP 409/.test(msg) ? "duplicate" : "error"; rec.error = msg.slice(0, 140);
       if (/insufficient/i.test(msg)) { S.pauseUntil = now() + 600000; ev("Weather order failed: Kalshi says there is not enough cash on this balance. Pausing 10 minutes."); }
-      else if (/HTTP 40[13]/.test(msg)) { S.armed = false; ev("Weather bots stopped: Kalshi refused the order (" + msg.slice(0, 80) + ")."); }
+      else if (/HTTP 40[13]/.test(msg)) { for (const x of S.bots) x.armed = false; ev("Weather bots stopped: Kalshi refused the order (" + msg.slice(0, 80) + ")."); }
       else if (rec.status !== "duplicate") ev("Weather order failed: " + msg.slice(0, 120));
     }
     S.bets.unshift(rec); if (S.bets.length > 600) S.bets.length = 600; save(); return rec;
@@ -119,33 +123,38 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     let st = stCache[c[0]]; if (!st) { const mm = /\(CLI(\w{3})\)/.exec((ms[0].rules_primary || "")); st = mm ? (mm[1] === "NYC" ? "KNYC" : "K" + mm[1]) : null; stCache[c[0]] = st; }
     const [fc, ob] = await Promise.all([forecast(c).catch(() => null), st ? readings(c, st, p) : Promise.resolve(null)]);
     const iso = `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`, hours = (fc || []).filter((x) => x.date === iso);
-    const model0 = modelFor({ hours, obs: ob, nowH: p.h, bias: S.bias ?? 0.6 }), model = model0 && { ...model0, sigma: model0.sigma * (S.sigmaMult ?? 1) };
-    if (!model) { S.last[c[0]] = { name: c[1], note: "no forecast", t: now() }; return; }
-    const rows = [];
-    for (const m of ms) {
-      const br = bracketOf(m); if (!br) continue;
-      const pr = bracketProb(br[0], br[1], model.mu, model.sigma, model.obsMax), ya = cents(m.yes_ask_dollars), na = cents(m.no_ask_dollars);
-      const yz = Number(m.yes_ask_size_fp ?? m.yes_ask_size), nz = Number(m.no_ask_size_fp ?? m.no_ask_size);
-      const evY = ya != null && ya >= 1 && ya <= 99 ? 100 * pr - ya - feeC(ya) : -99, evN = na != null && na >= 1 && na <= 99 ? 100 * (1 - pr) - na - feeC(na) : -99;
-      rows.push({ ticker: m.ticker, label: m.yes_sub_title, p: pr, ya, na, evY, evN, yz, nz, m });
-    }
-    S.last[c[0]] = { name: c[1], t: now(), mu: Math.round(model.mu * 10) / 10, sigma: model.sigma, obsMax: model.obsMax, station: st, rows: rows.map((r) => ({ label: r.label, p: Math.round(r.p * 100), ya: r.ya, na: r.na, ev: Math.round(Math.max(r.evY, r.evN)) })).sort((a, b) => b.ev - a.ev).slice(0, 6) };
-    if (!S.armed || (S.pauseUntil && now() < S.pauseUntil) || S.dayStopDay === todayET()) return; // the account-wide daily stop also stops weather bets
-    if (p.h < (S.fromH ?? 6) || p.h > (S.toH ?? 22.5)) return; // overnight the market is quiet and readings are stale
-    for (const r of rows.sort((a, b) => Math.max(b.evY, b.evN) - Math.max(a.evY, a.evN))) {
-      const side = r.evY >= r.evN ? "yes" : "no", e = side === "yes" ? r.evY : r.evN, ask = side === "yes" ? r.ya : r.na, win = side === "yes" ? r.p : 1 - r.p, size = side === "yes" ? r.yz : r.nz;
-      if (e < S.edge || e > 40 || win < (S.minWin ?? 0.55) || ask > 93 || ask < 5) continue; // too thin, suspiciously large (likely bad data), not likely enough, or a price extreme
-      if (S.bets.some((b) => b.ticker === r.ticker && b.side === side && b.status !== "nofill" && b.status !== "error")) continue;
-      if (S.bets.some((b) => b.ticker === r.ticker && b.side !== side && b.filled > 0)) continue;
-      if (lossToday() >= S.dayLoss) { if (S.stopNote !== todayET()) { S.stopNote = todayET(); ev(`Weather bots paused for today: the $${S.dayLoss} daily loss limit was reached.`); } return; }
-      const fresh1 = ((await api.get("/markets/" + encodeURIComponent(r.ticker)).catch(() => ({}))) || {}).market || r.m, a1 = cents(side === "yes" ? fresh1.yes_ask_dollars : fresh1.no_ask_dollars), sz1 = Number(side === "yes" ? (fresh1.yes_ask_size_fp ?? fresh1.yes_ask_size) : (fresh1.no_ask_size_fp ?? fresh1.no_ask_size));
-      if (a1 == null || a1 > ask + 1) continue;
-      let count = Math.max(1, Math.floor((S.stake * 100) / (a1 + 1)));
-      if (Number.isFinite(sz1) && sz1 >= 1) count = Math.min(count, Math.floor(sz1)); else if (Number.isFinite(size) && size >= 1) count = Math.min(count, Math.floor(size));
-      const cost = count * (a1 + 1);
-      if (cityDayCost(r.ticker) + cost > S.cityDay * 100) continue;
-      if (openCents() + cost > S.maxOpen * 100) continue;
-      await order(r.m, side, a1, count, { p: r.p });
+    const bots = S.bots.filter((B) => !Array.isArray(B.cities) || B.cities.includes(c[0])); let shown = false;
+    if (!bots.length) { delete S.last[c[0]]; return; }
+    for (const B of bots) {
+      const model0 = modelFor({ hours, obs: ob, nowH: p.h, bias: B.bias ?? 0.6 }), model = model0 && { ...model0, sigma: model0.sigma * (B.sigmaMult ?? 1) };
+      if (!model) { if (!shown) { S.last[c[0]] = { name: c[1], note: "no forecast", t: now() }; shown = true; } continue; }
+      const rows = [];
+      for (const m of ms) {
+        const br = bracketOf(m); if (!br) continue;
+        const pr = bracketProb(br[0], br[1], model.mu, model.sigma, model.obsMax), ya = cents(m.yes_ask_dollars), na = cents(m.no_ask_dollars);
+        const yz = Number(m.yes_ask_size_fp ?? m.yes_ask_size), nz = Number(m.no_ask_size_fp ?? m.no_ask_size);
+        const evY = ya != null && ya >= 1 && ya <= 99 ? 100 * pr - ya - feeC(ya) : -99, evN = na != null && na >= 1 && na <= 99 ? 100 * (1 - pr) - na - feeC(na) : -99;
+        rows.push({ ticker: m.ticker, label: m.yes_sub_title, p: pr, ya, na, evY, evN, yz, nz, m });
+      }
+      if (!shown) { shown = true; S.last[c[0]] = { name: c[1], t: now(), mu: Math.round(model.mu * 10) / 10, sigma: model.sigma, obsMax: model.obsMax, station: st, rows: rows.map((r) => ({ label: r.label, p: Math.round(r.p * 100), ya: r.ya, na: r.na, ev: Math.round(Math.max(r.evY, r.evN)) })).sort((a, b) => b.ev - a.ev).slice(0, 6) }; }
+      if (!B.armed || (S.pauseUntil && now() < S.pauseUntil) || S.dayStopDay === todayET()) continue; // the account-wide daily stop also stops weather bets
+      if (p.h < (B.fromH ?? 6) || p.h > (B.toH ?? 22.5)) continue; // overnight the market is quiet and readings are stale
+      const mine = mineOf(B);
+      for (const r of rows.slice().sort((a, b) => Math.max(b.evY, b.evN) - Math.max(a.evY, a.evN))) {
+        const side = r.evY >= r.evN ? "yes" : "no", e = side === "yes" ? r.evY : r.evN, ask = side === "yes" ? r.ya : r.na, win = side === "yes" ? r.p : 1 - r.p, size = side === "yes" ? r.yz : r.nz;
+        if (e < B.edge || e > 40 || win < (B.minWin ?? 0.55) || ask > 93 || ask < 5) continue; // too thin, suspiciously large (likely bad data), not likely enough, or a price extreme
+        if (mine.some((b) => b.ticker === r.ticker && b.side === side && b.status !== "nofill" && b.status !== "error")) continue;
+        if (mine.some((b) => b.ticker === r.ticker && b.side !== side && b.filled > 0)) continue;
+        if (lossToday(B) >= B.dayLoss) { if (B.stopNote !== todayET()) { B.stopNote = todayET(); ev(`${tag(B)}Weather bot paused for today: the $${B.dayLoss} daily loss limit was reached.`); } break; }
+        const fresh1 = ((await api.get("/markets/" + encodeURIComponent(r.ticker)).catch(() => ({}))) || {}).market || r.m, a1 = cents(side === "yes" ? fresh1.yes_ask_dollars : fresh1.no_ask_dollars), sz1 = Number(side === "yes" ? (fresh1.yes_ask_size_fp ?? fresh1.yes_ask_size) : (fresh1.no_ask_size_fp ?? fresh1.no_ask_size));
+        if (a1 == null || a1 > ask + 1) continue;
+        let count = Math.max(1, Math.floor((B.stake * 100) / (a1 + 1)));
+        if (Number.isFinite(sz1) && sz1 >= 1) count = Math.min(count, Math.floor(sz1)); else if (Number.isFinite(size) && size >= 1) count = Math.min(count, Math.floor(size));
+        const cost = count * (a1 + 1);
+        if (cityDayCost(r.ticker, B) + cost > B.cityDay * 100) continue;
+        if (openCents(B) + cost > B.maxOpen * 100) continue;
+        await order(r.m, side, a1, count, { p: r.p }, B);
+      }
     }
   }
   let busy = false;
@@ -163,17 +172,29 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     if (busy) return; busy = true;
     try {
       await settleDue();
-      for (const c of CITIES) { if (Array.isArray(S.cities) && !S.cities.includes(c[0])) { delete S.last[c[0]]; continue; } try { await cityTick(c); await sleep(Math.max(0, S.gapMs ?? 800)); } catch (e) { S.last[c[0]] = { ...(S.last[c[0]] || {}), name: c[1], note: "error: " + String(e.message || e).slice(0, 60), t: now() }; } }
+      for (const c of CITIES) { if (!S.bots.some((B) => !Array.isArray(B.cities) || B.cities.includes(c[0]))) { delete S.last[c[0]]; continue; } try { await cityTick(c); await sleep(Math.max(0, S.gapMs ?? 800)); } catch (e) { S.last[c[0]] = { ...(S.last[c[0]] || {}), name: c[1], note: "error: " + String(e.message || e).slice(0, 60), t: now() }; } }
       save();
-      try { const L = Object.values(S.last), bad = L.filter((x) => x.note); if (!S.logT || now() - S.logT > 600000) { S.logT = now(); console.log("WEATHER-TICK " + JSON.stringify({ armed: S.armed, cities: L.length, ok: L.length - bad.length, notes: bad.map((x) => x.name + ": " + x.note).slice(0, 5), open: openCents() / 100 })); } } catch {}
+      try { const L = Object.values(S.last), bad = L.filter((x) => x.note); if (!S.logT || now() - S.logT > 600000) { S.logT = now(); console.log("WEATHER-TICK " + JSON.stringify({ armed: S.bots.filter((B) => B.armed).length + "/" + S.bots.length, cities: L.length, ok: L.length - bad.length, notes: bad.map((x) => x.name + ": " + x.note).slice(0, 5), open: openCents() / 100 })); } } catch {}
     } finally { busy = false; }
   }
   function config(c) {
     const num = (x, lo, hi) => (Number.isFinite(Number(x)) ? Math.min(hi, Math.max(lo, Number(x))) : null);
-    if (c.armed != null) { S.armed = !!c.armed; if (S.armed) S.pauseUntil = 0; ev(S.armed ? "Weather bots turned on." : "Weather bots turned off."); }
-    for (const [k, lo, hi] of [["sigmaMult", 0.3, 3], ["bias", -3, 3], ["minWin", 0.3, 0.95], ["fromH", 0, 23], ["toH", 1, 24], ["stake", 1, 100], ["edge", 3, 30], ["cityDay", 1, 500], ["maxOpen", 1, 2000], ["dayLoss", 1, 2000]]) if (c[k] != null) { const v = num(c[k], lo, hi); if (v != null) S[k] = v; }
-    if (Array.isArray(c.cities)) { S.cities = c.cities.filter((x) => CITIES.some((k) => k[0] === x)); ev(`Weather cities set: ${S.cities.length ? S.cities.map((x) => CITIES.find((k) => k[0] === x)[1]).join(", ") : "none"}.`); }
-    save(); return view();
+    if (c.removeBot != null) { // only a bot with nothing open can go; the first bot always stays
+      const B = S.bots.find((x) => x.id === Number(c.removeBot)); if (!B || B.id === S.bots[0].id) return { ...view(), error: "That bot cannot be removed." };
+      if (openCents(B) > 0) return { ...view(B.id), error: "That bot still has open bets. Turn it off and remove it after they settle." };
+      S.bots = S.bots.filter((x) => x !== B); ev(`${B.name} removed.`); save(); return view(S.bots[0].id);
+    }
+    if (c.addBot) { // a new bot starts OFF with a copy of the chosen bot's settings
+      if (S.bots.length >= MAXBOTS) return { ...view(c.bot), error: "Five bots is the limit." };
+      const src = botOf(c.bot), id = Math.max(S.nextBot || 1, ...S.bots.map((x) => x.id + 1)), nb = { ...src, id, name: "Bot " + id, armed: false, stopNote: undefined, cities: Array.isArray(src.cities) ? src.cities.slice() : undefined };
+      S.nextBot = id + 1; S.bots.push(nb); ev(`${nb.name} added (off).`); save(); return view(id);
+    }
+    const B = botOf(c.bot);
+    if (c.name != null) { const n = String(c.name).replace(/[^\w .#-]/g, "").trim().slice(0, 16); if (n) B.name = n; }
+    if (c.armed != null) { B.armed = !!c.armed; if (B.armed) S.pauseUntil = 0; ev(`${B.name} turned ${B.armed ? "on" : "off"}.`); }
+    for (const [k, lo, hi] of [["sigmaMult", 0.3, 3], ["bias", -3, 3], ["minWin", 0.3, 0.95], ["fromH", 0, 23], ["toH", 1, 24], ["stake", 1, 100], ["edge", 3, 30], ["cityDay", 1, 500], ["maxOpen", 1, 2000], ["dayLoss", 1, 2000]]) if (c[k] != null) { const v = num(c[k], lo, hi); if (v != null) B[k] = v; }
+    if (Array.isArray(c.cities)) { B.cities = c.cities.filter((x) => CITIES.some((k) => k[0] === x)); ev(`${B.name} cities set: ${B.cities.length ? B.cities.map((x) => CITIES.find((k) => k[0] === x)[1]).join(", ") : "none"}.`); }
+    S.armed = S.bots.some((x) => x.armed); save(); return view(B.id);
   }
   const pnlToday = () => { let t = 0; for (const b of S.bets) if (b.status === "settled" && todayET(b.settledAt) === todayET()) t += b.pnl; return Math.round(t) / 100; };
   const settledRows = () => S.bets.filter((b) => b.status === "settled" && Number.isFinite(b.pnl)).map((b) => ({ last_updated_ts: new Date(b.settledAt).toISOString(), realized_pnl_dollars: b.pnl / 100, fees_paid_dollars: 0 })); // same shape the menu's profit uses
@@ -187,9 +208,11 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     const fin = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { n: v.n, w: v.w, pnl: r2(v.pnl) }]));
     return { city: fin(city), day: Object.entries(fin(day)).sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 21), side: fin(side), recent: S.bets.filter((b) => b.filled > 0).slice(0, 60) };
   }
-  function view() {
-    const settled = S.bets.filter((b) => b.status === "settled"), day = todayET(), td = settled.filter((b) => todayET(b.settledAt) === day), sum = (a) => Math.round(a.reduce((x, b) => x + b.pnl, 0)) / 100;
-    return { allCities: CITIES.map((c) => ({ s: c[0], name: c[1] })), cityList: Array.isArray(S.cities) ? S.cities : CITIES.map((c) => c[0]), armed: S.armed, sigmaMult: S.sigmaMult ?? 1, bias: S.bias ?? 0.6, minWin: S.minWin ?? 0.55, fromH: S.fromH ?? 6, toH: S.toH ?? 22.5, stake: S.stake, edge: S.edge, cityDay: S.cityDay, maxOpen: S.maxOpen, dayLoss: S.dayLoss, pausedUntil: S.pauseUntil && S.pauseUntil > now() ? S.pauseUntil : null, open: openCents() / 100, openN: S.bets.filter((b) => b.status === "open").length, wins: settled.filter((b) => b.won).length, losses: settled.filter((b) => !b.won).length, pnl: sum(settled), today: sum(td), since: S.since, cities: S.last, report: report(), bets: S.bets.slice(0, 30), events: S.events.slice(0, 20) };
+  function view(botId) {
+    const B = botOf(botId), sumOf = (a) => Math.round(a.reduce((x, b) => x + b.pnl, 0)) / 100, day = todayET(), stats = (bets) => { const st = bets.filter((b) => b.status === "settled"); return { st, td: st.filter((b) => todayET(b.settledAt) === day) }; };
+    const mine = mineOf(B), { st: settled, td } = stats(mine), all = stats(S.bets);
+    const bots = S.bots.map((x) => { const q = stats(mineOf(x)); return { id: x.id, name: x.name, armed: !!x.armed, cities: Array.isArray(x.cities) ? x.cities.length : CITIES.length, today: sumOf(q.td), pnl: sumOf(q.st), open: openCents(x) / 100, edge: x.edge, stake: x.stake }; });
+    return { allCities: CITIES.map((c) => ({ s: c[0], name: c[1] })), botId: B.id, name: B.name, bots, maxBots: MAXBOTS, total: { today: sumOf(all.td), pnl: sumOf(all.st), open: openCents() / 100 }, cityList: Array.isArray(B.cities) ? B.cities : CITIES.map((c) => c[0]), armed: !!B.armed, sigmaMult: B.sigmaMult ?? 1, bias: B.bias ?? 0.6, minWin: B.minWin ?? 0.55, fromH: B.fromH ?? 6, toH: B.toH ?? 22.5, stake: B.stake, edge: B.edge, cityDay: B.cityDay, maxOpen: B.maxOpen, dayLoss: B.dayLoss, pausedUntil: S.pauseUntil && S.pauseUntil > now() ? S.pauseUntil : null, open: openCents(B) / 100, openN: mine.filter((b) => b.status === "open").length, wins: settled.filter((b) => b.won).length, losses: settled.filter((b) => !b.won).length, pnl: sumOf(settled), today: sumOf(td), since: S.since, cities: S.last, report: report(), bets: mine.slice(0, 30), events: S.events.slice(0, 20) };
   }
   let timer = null;
   const start = () => { if (timer) return; timer = setInterval(() => tick().catch(() => {}), 60000); if (timer.unref) timer.unref(); setTimeout(() => tick().catch(() => {}), 15000).unref?.(); };

@@ -599,6 +599,28 @@ test("Weather lows: mirroring the numbers gives the right chance for a day's low
   assert.ok(r.bets > 0 && r.days === 6); assert.equal(w.CITIES_LOW.length, 10); assert.equal(wb.histInfo(w.CITIES_LOW).cities.KXLOWTNYC.name, "New York");
 });
 
+test("Weather: up to five separate bots, each with its own settings, bets and limits, even when they overlap", async () => {
+  const t0 = Date.UTC(2026, 11, 21, 20, 30), code = wx.dayCode(wx.localParts(t0, "America/New_York")), orders = [];
+  const mk = (tk, st, fl, cp, sub, ya, na) => ({ ticker: "KXHIGHNY-" + code + "-" + tk, strike_type: st, floor_strike: fl, cap_strike: cp, yes_sub_title: sub, yes_ask_dollars: ya, no_ask_dollars: na, yes_ask_size_fp: "100", no_ask_size_fp: "100", close_time: "2026-12-22T04:59:00Z", rules_primary: "(CLINYC)" });
+  const markets = [mk("B47.5", "between", 47, 48, "47° to 48°", "0.30", "0.72")];
+  const api = { get: async (u) => (u.startsWith("/markets/") ? { market: markets[0] } : {}), post: async (u, b) => { orders.push(b); return { fill_count: b.count, average_fill_price: b.price }; } };
+  const hours = Array.from({ length: 24 }, (_, h) => ({ date: "2026-12-21", h, t: h === 15 ? 51 : 40 }));
+  const getJson = async (u) => (u.includes("series_ticker=KXHIGHNY") ? { markets } : u.includes("open-meteo") ? { hourly: { time: hours.map((x) => `2026-12-21T${String(x.h).padStart(2, "0")}:00`), temperature_2m: hours.map((x) => x.t) } } : u.includes("weather.gov") ? { features: [{ properties: { timestamp: new Date(t0 - 3600000).toISOString(), temperature: { value: (51 - 32) * 5 / 9 } } }] } : { markets: [] });
+  const w = wx.createWeather({ api, state: { armed: true, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, cities: ["KXHIGHNY"], bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, now: () => t0, getJson });
+  assert.equal(w.view().bots.length, 1, "the old single bot becomes bot 1"); assert.equal(w.view().bots[0].armed, true);
+  const v2 = w.config({ addBot: true, bot: 1 }); assert.equal(v2.botId, 2); assert.equal(v2.armed, false, "a new bot starts off"); assert.equal(v2.edge, 8, "and copies the chosen bot's settings");
+  w.config({ bot: 2, edge: 5, stake: 4 }); assert.equal(w.view(1).edge, 8); assert.equal(w.view(2).edge, 5, "settings are separate");
+  await w.tick(); assert.equal(orders.length, 1, "only the bot that is on bets"); w.config({ bot: 2, armed: true }); await w.tick();
+  assert.equal(orders.length, 2, "an overlapping second bot places its own order"); assert.notEqual(orders[0].client_order_id, orders[1].client_order_id);
+  await w.tick(); assert.equal(orders.length, 2, "each bot bets a market side only once");
+  assert.equal(w.view(1).bets.length, 1); assert.equal(w.view(2).bets.length, 1); assert.equal(w.view().total.open > 0, true);
+  for (let i = 3; i <= 5; i++) assert.equal(w.config({ addBot: true, bot: 1 }).botId, i);
+  assert.match(w.config({ addBot: true }).error, /Five/); assert.equal(w.view().bots.length, 5);
+  assert.match(w.config({ removeBot: 2 }).error, /open bets/, "a bot with open bets stays"); assert.equal(w.config({ removeBot: 5 }).bots.length, 4);
+  assert.ok(w.config({ removeBot: 1 }).error, "the first bot cannot be removed");
+  assert.equal(w.config({ bot: 3, name: "Bold <b>" }).name, "Bold b");
+});
+
 test("Weather setup: only switched-on cities are traded, and the city list is validated", async () => {
   const wx2 = await import("../weather.js"), seen = [];
   const w = wx2.createWeather({ api: { get: async () => ({ markets: [] }), post: async () => ({}) }, state: { armed: false, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, getJson: async (u) => { seen.push(u); return { markets: [], hourly: { time: [], temperature_2m: [] }, features: [] }; } });
