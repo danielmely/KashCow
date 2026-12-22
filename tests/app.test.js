@@ -513,3 +513,31 @@ test("Drawdown Pause: pauses 5 bets below the high, scores skipped bets, resumes
   await live.pnl(0); await live.tick(); assert.equal(st.ddPaused, false, "back near the high: resumes");
   live.config({ ddPause: false }); assert.equal(st.ddPaused, false);
 });
+
+// ---- weather bots ----
+const wx = await import("../weather.js");
+test("Weather: bracket chances add up and respect what has already been read", () => {
+  const ps = [[-Infinity, 49], [50, 51], [52, 53], [54, Infinity]].map(([a, b]) => wx.bracketProb(a, b, 52.4, 1.2, 51));
+  assert.ok(Math.abs(ps.reduce((x, y) => x + y, 0) - 1) < 1e-9);
+  assert.equal(wx.bracketProb(-Infinity, 49, 52.4, 1.2, 51), 0, "cannot finish below a reading already taken");
+  assert.ok(wx.bracketProb(51, 52, 51.5, 0.4, 51) > 0.9, "late day, high already read, sits in its bracket");
+});
+test("Weather: markets map to whole-degree brackets", () => {
+  assert.deepEqual(wx.bracketOf({ strike_type: "between", floor_strike: 49, cap_strike: 50 }), [49, 50]);
+  assert.deepEqual(wx.bracketOf({ strike_type: "greater", floor_strike: 54 }), [55, Infinity]);
+  assert.deepEqual(wx.bracketOf({ strike_type: "less", cap_strike: 43 }), [-Infinity, 42]);
+});
+test("Weather: bot buys the mispriced side once, within its caps, and respects off", async () => {
+  const t0 = Date.UTC(2026, 11, 21, 20, 30), code = wx.dayCode(wx.localParts(t0, "America/New_York")), orders = [];
+  const mk = (tk, st, fl, cp, sub, ya, na) => ({ ticker: "KXHIGHNY-" + code + "-" + tk, strike_type: st, floor_strike: fl, cap_strike: cp, yes_sub_title: sub, yes_ask_dollars: ya, no_ask_dollars: na, yes_ask_size_fp: "100", no_ask_size_fp: "100", close_time: "2026-12-22T04:59:00Z", rules_primary: "(CLINYC)" });
+  const markets = [mk("B47.5", "between", 47, 48, "47° to 48°", "0.30", "0.72")];
+  const api = { get: async (u) => (u.startsWith("/markets/") ? { market: markets[0] } : {}), post: async (u, b) => { orders.push(b); return { fill_count: b.count, average_fill_price: b.price }; } };
+  const hours = Array.from({ length: 24 }, (_, h) => ({ date: "2026-12-21", h, t: h === 15 ? 51 : 40 }));
+  const getJson = async (u) => (u.includes("series_ticker=KXHIGHNY") ? { markets } : u.includes("open-meteo") ? { hourly: { time: hours.map((x) => `2026-12-21T${String(x.h).padStart(2, "0")}:00`), temperature_2m: hours.map((x) => x.t) } } : u.includes("weather.gov") ? { features: [{ properties: { timestamp: new Date(t0 - 3600000).toISOString(), temperature: { value: (51 - 32) * 5 / 9 } } }] } : { markets: [] });
+  const state = { armed: false, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: 0 };
+  const w = wx.createWeather({ api, state, persist: () => {}, now: () => t0, getJson });
+  await w.tick(); assert.equal(orders.length, 0, "off means no orders");
+  w.config({ armed: true }); await w.tick(); await w.tick();
+  assert.equal(orders.length, 1, "one order per market side"); assert.equal(orders[0].side, "ask", "NO is sold on the YES leg");
+  assert.ok(Number(orders[0].count) * 73 <= 300 + 73, "stake cap respected");
+});

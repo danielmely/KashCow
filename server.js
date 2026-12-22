@@ -1031,6 +1031,19 @@ function liveFor(uid) {
   return c;
 }
 for (const uid of users.allUserIds()) liveFor(uid); // bring back everyone's saved real-bot state after a restart
+// Weather bots (admin only): real orders on Kalshi daily high-temperature markets, run with the owner's own key.
+import { createWeather } from "./weather.js";
+let wxBot = null;
+function wxGet() {
+  if (wxBot) return wxBot;
+  const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return null;
+  const keyOf = () => { const k = users.getKalshiKey(ow.uid); if (!k) throw new Error("No Kalshi key connected."); return { id: k.id, pem: k.pem }; };
+  wxBot = createWeather({ api: { get: (p) => noted(kalshiReadWith(keyOf(), p)), post: (p, b) => noted(kalshiSend("POST", p, b, keyOf())) }, tell: (kind, text) => { try { feed.add(ow.uid, kind, text); } catch {} try { tg.send(ow.uid, kind, text); } catch {} } });
+  return wxBot;
+}
+{ const t = setTimeout(() => { try { const w = wxGet(); if (w) w.start(); } catch (e) { console.log("WEATHER start failed " + e.message); } }, 20000); if (t.unref) t.unref(); }
+app.get("/api/weather", users.requireOwner, (_req, res) => { const w = wxGet(); res.json(w ? w.view() : { error: "No admin account." }); });
+app.post("/api/weather/config", users.requireOwner, express.json(), (req, res) => { const w = wxGet(); if (!w) return res.status(400).json({ error: "No admin account." }); res.json(w.config(req.body || {})); });
 import { createCopy } from "./copy.js";
 const copyT = createCopy({ liveFor }); copyT.start();
 const cw = (fn) => async (req, res) => { try { res.json(await fn(req)); } catch (e) { res.status(400).json({ error: String(e.message || e) }); } };
