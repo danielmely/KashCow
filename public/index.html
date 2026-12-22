@@ -1669,7 +1669,7 @@ async function commLoad(){if(MODE!=='comm'||document.hidden)return;try{const r=a
   return m.open?`<div class="cc"><div class="r1"><span class="nm">${m.icon} ${esc(m.name)}</span><span class="px">${m.yesBid??'–'}¢ / ${m.yesAsk??'–'}¢</span></div><div class="r2"><span>Up in next 15 min? · ${left(m.close)} left</span><span>target $${fmtT(m.target)}</span></div>${hl}</div>`:`<div class="cc off"><div class="r1"><span class="nm">${m.icon} ${esc(m.name)}</span><span class="small">${m.err?'Unavailable':'Market closed'}</span></div>${hl}</div>`}).join('');
  setIf('cList',x||'<div class="small">No markets right now.</div>');const a=$('cAge');if(a)a.textContent='Updated '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'})}catch(e){}}
 function commPoll(on){clearInterval(cT);cT=null;if(on){commLoad();cT=setInterval(commLoad,5000)}}
-const MODES=['crypto','comm'],MMETA={crypto:{tx:'CRYPTO',logo:'/logo.png?v=2'},comm:{tx:'COMMODITIES',logo:'/logo-blue.png?v=1'},sports:{tx:'SPORTS',logo:'/logo-amber.png?v=1'}};
+const MODES=['crypto'],MMETA={crypto:{tx:'CRYPTO',logo:'/logo.png?v=2'},comm:{tx:'COMMODITIES',logo:'/logo-blue.png?v=1'},sports:{tx:'SPORTS',logo:'/logo-amber.png?v=1'}};
 function modeGet(){try{const m=localStorage.getItem('kc_mode');return MODES.includes(m)?m:'crypto'}catch(e){return'crypto'}}
 let sT=null,SF='ALL';
 function sportsPoll(on){clearInterval(sT);sT=null;if(on){sportsLoad();sT=setInterval(sportsLoad,15000)}}
