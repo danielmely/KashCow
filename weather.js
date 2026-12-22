@@ -155,7 +155,7 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     if (busy) return; busy = true;
     try {
       await settleDue();
-      for (const c of CITIES) { try { await cityTick(c); await sleep(Math.max(0, S.gapMs ?? 800)); } catch (e) { S.last[c[0]] = { ...(S.last[c[0]] || {}), name: c[1], note: "error: " + String(e.message || e).slice(0, 60), t: now() }; } }
+      for (const c of CITIES) { if (Array.isArray(S.cities) && !S.cities.includes(c[0])) { delete S.last[c[0]]; continue; } try { await cityTick(c); await sleep(Math.max(0, S.gapMs ?? 800)); } catch (e) { S.last[c[0]] = { ...(S.last[c[0]] || {}), name: c[1], note: "error: " + String(e.message || e).slice(0, 60), t: now() }; } }
       save();
       try { const L = Object.values(S.last), bad = L.filter((x) => x.note); if (!S.logT || now() - S.logT > 600000) { S.logT = now(); console.log("WEATHER-TICK " + JSON.stringify({ armed: S.armed, cities: L.length, ok: L.length - bad.length, notes: bad.map((x) => x.name + ": " + x.note).slice(0, 5), open: openCents() / 100 })); } } catch {}
     } finally { busy = false; }
@@ -164,6 +164,7 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     const num = (x, lo, hi) => (Number.isFinite(Number(x)) ? Math.min(hi, Math.max(lo, Number(x))) : null);
     if (c.armed != null) { S.armed = !!c.armed; if (S.armed) S.pauseUntil = 0; ev(S.armed ? "Weather bots turned on." : "Weather bots turned off."); }
     for (const [k, lo, hi] of [["sigmaMult", 0.3, 3], ["bias", -3, 3], ["minWin", 0.3, 0.95], ["fromH", 0, 23], ["toH", 1, 24], ["stake", 1, 100], ["edge", 3, 30], ["cityDay", 1, 500], ["maxOpen", 1, 2000], ["dayLoss", 1, 2000]]) if (c[k] != null) { const v = num(c[k], lo, hi); if (v != null) S[k] = v; }
+    if (Array.isArray(c.cities)) { S.cities = c.cities.filter((x) => CITIES.some((k) => k[0] === x)); ev(`Weather cities set: ${S.cities.length ? S.cities.map((x) => CITIES.find((k) => k[0] === x)[1]).join(", ") : "none"}.`); }
     save(); return view();
   }
   function report() { // results by city, by day and by side, from settled weather bets
@@ -177,7 +178,7 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
   }
   function view() {
     const settled = S.bets.filter((b) => b.status === "settled"), day = todayET(), td = settled.filter((b) => todayET(b.settledAt) === day), sum = (a) => Math.round(a.reduce((x, b) => x + b.pnl, 0)) / 100;
-    return { armed: S.armed, sigmaMult: S.sigmaMult ?? 1, bias: S.bias ?? 0.6, minWin: S.minWin ?? 0.55, fromH: S.fromH ?? 6, toH: S.toH ?? 22.5, stake: S.stake, edge: S.edge, cityDay: S.cityDay, maxOpen: S.maxOpen, dayLoss: S.dayLoss, pausedUntil: S.pauseUntil && S.pauseUntil > now() ? S.pauseUntil : null, open: openCents() / 100, openN: S.bets.filter((b) => b.status === "open").length, wins: settled.filter((b) => b.won).length, losses: settled.filter((b) => !b.won).length, pnl: sum(settled), today: sum(td), since: S.since, cities: S.last, report: report(), bets: S.bets.slice(0, 30), events: S.events.slice(0, 20) };
+    return { allCities: CITIES.map((c) => ({ s: c[0], name: c[1] })), cityList: Array.isArray(S.cities) ? S.cities : CITIES.map((c) => c[0]), armed: S.armed, sigmaMult: S.sigmaMult ?? 1, bias: S.bias ?? 0.6, minWin: S.minWin ?? 0.55, fromH: S.fromH ?? 6, toH: S.toH ?? 22.5, stake: S.stake, edge: S.edge, cityDay: S.cityDay, maxOpen: S.maxOpen, dayLoss: S.dayLoss, pausedUntil: S.pauseUntil && S.pauseUntil > now() ? S.pauseUntil : null, open: openCents() / 100, openN: S.bets.filter((b) => b.status === "open").length, wins: settled.filter((b) => b.won).length, losses: settled.filter((b) => !b.won).length, pnl: sum(settled), today: sum(td), since: S.since, cities: S.last, report: report(), bets: S.bets.slice(0, 30), events: S.events.slice(0, 20) };
   }
   let timer = null;
   const start = () => { if (timer) return; timer = setInterval(() => tick().catch(() => {}), 60000); if (timer.unref) timer.unref(); setTimeout(() => tick().catch(() => {}), 15000).unref?.(); };

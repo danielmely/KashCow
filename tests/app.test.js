@@ -583,3 +583,12 @@ test("Weather backtest: local times convert, replay buys the right side, sweep r
   const sw = await wb.sweepFull(data, 5, { hour: [11, 13], edge: [8, 12], sigma: [1], bias: [0, 0.6], minWin: [0.55] }); assert.ok(sw.tested >= 3 && sw.top.length > 0);
   const sc = (x) => Math.min(x.older.pnl, x.newer.pnl); for (let i = 1; i < sw.top.length; i++) assert.ok(sc(sw.top[i - 1]) >= sc(sw.top[i]), "sorted by the worse half");
 });
+
+test("Weather setup: only switched-on cities are traded, and the city list is validated", async () => {
+  const wx2 = await import("../weather.js"), seen = [];
+  const w = wx2.createWeather({ api: { get: async () => ({ markets: [] }), post: async () => ({}) }, state: { armed: false, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, getJson: async (u) => { seen.push(u); return { markets: [], hourly: { time: [], temperature_2m: [] }, features: [] }; } });
+  const v = w.config({ cities: ["KXHIGHNY", "KXHIGHDEN", "NOPE"] });
+  assert.deepEqual(v.cityList, ["KXHIGHNY", "KXHIGHDEN"]); assert.equal(v.allCities.length, 10);
+  await w.tick(); const names = Object.keys(w.view().cities); assert.ok(names.every((k) => ["KXHIGHNY", "KXHIGHDEN"].includes(k)), "no other city is read");
+  assert.deepEqual(w.config({ cities: [] }).cityList, []);
+});
