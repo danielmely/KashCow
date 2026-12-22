@@ -2379,6 +2379,18 @@ const dayTrades = async (skipRe) => { // read-only: the followed bots replayed o
     console.log("EXIT-0 " + JSON.stringify({ coins, btcMarkets: btc.length, allMarkets: all.length, note: "favorite-side entry, $25 bet, 1-minute price paths, fees and 2c slippage each way; older = first 2/3 of history, newer = last 1/3" }));
     for (const r of rows) console.log("EXIT-ROW " + JSON.stringify(r)); console.log("EXIT-DONE");
   } catch (e) { console.log("EXIT failed " + e.message); } }, 150000); if (t.unref) t.unref(); }
+const ownerLive = () => { try { const ow = users.userList().find((u) => users.isOwner(u.uid)); return ow ? liveFor(ow.uid) : null; } catch { return null; } };
+{ const flag = path.join(process.env.DATA_DIR || "./data", "decayslip-v1.done"); const t = setTimeout(async () => { // one-time, read-only: which followed bots and price ranges are fading, and what each price range really nets after fees and measured slippage. Places no orders.
+  try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const d = await dayTrades(); if (!d || !d.all.length) { console.log("DECAY no trades"); return; } const { decayStudy, slipStudy } = await import("./decaystudy.js"), j = (o) => JSON.stringify(o);
+    const D = decayStudy(d.all, bucketOf, BUCKETS); console.log("DECAY-0 " + j({ span: D.span, thirdsProfit: D.thirds, bots: D.bots, fadingBots: D.fadingBots, note: "replay at the live bet size, no fees or slippage; thirds are oldest to newest; fading = made money in the older two thirds, lost in the newest" }));
+    D.worstNewest.forEach((b, i) => console.log("DECAY-WORST-" + (i + 1) + " " + j(b))); D.bestNewest.forEach((b, i) => console.log("DECAY-BEST-" + (i + 1) + " " + j(b)));
+    D.bucketsByThird.forEach((b) => console.log("DECAY-PRICE " + j(b))); for (const L of [30, 60, 90]) console.log("DECAY-WALK-" + L + " " + j({ lookbackDays: L, ...D.walkForward[L], note: "follow a bot only on days its previous N days were positive; scored over the last 180 days" }));
+    const real = BUCKETS.map(([a, b]) => { const m = (a + b) / 2; return m <= 70 ? 0.7 : m <= 85 ? 3.6 : m <= 90 ? 2.0 : m <= 93 ? 1.25 : m <= 95 ? -0.5 : 0.0; });
+    slipStudy(d.all, d.per, bucketOf, BUCKETS, real).forEach((r) => console.log("SLIP-NET " + j(r)));
+    const lv = ownerLive(); const od = lv ? (lv.state.orders || []).filter((o) => o && o.filled > 0 && o.cost) : []; const sl = od.map((o) => o.cost / o.filled - o.saw).sort((a, b) => a - b), q = (p) => (sl.length ? Math.round(sl[Math.min(sl.length - 1, Math.floor(sl.length * p))] * 10) / 10 : null);
+    console.log("SLIP-DIST " + j({ fills: sl.length, p10: q(0.1), median: q(0.5), p90: q(0.9), over3c: sl.filter((x) => x > 3).length, over5c: sl.filter((x) => x > 5).length, allowance: lv ? lv.state.slip : null }));
+    console.log("DECAY-DONE");
+  } catch (e) { console.log("DECAY failed " + e.message); } }, 130000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "ddprice-v1.done"); const t = setTimeout(async () => { // one-time, read-only: sizing by drawdown and sizing by entry price, on the followed bots replayed over a year. Places no orders.
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const d = await dayTrades(); if (!d || !d.all.length) { console.log("DDPRICE no trades"); return; }
     const j = (o) => JSON.stringify(o), both = (r) => Math.min(r.timingOld, r.timingNew), G = dayrule.ddGrid(d.all.map((x) => [x[0], x[1]]), d.per), Pz = dayrule.priceGrid(d.all, d.per, bucketOf, BUCKETS);
