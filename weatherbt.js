@@ -63,7 +63,7 @@ async function temps(c, from, to, neg = false) { // {date: {obs:[24], fc:[24]}} 
 export const mir = (b, low) => (b && low ? [-b[1], -b[0]] : b);
 export const dlState = { running: false, started: 0, city: "", done: 0, total: 0, part: 0, pct: 0, error: null, log: [] };
 const setPct = () => { dlState.pct = dlState.total ? Math.min(100, Math.round(((dlState.done + dlState.part) / dlState.total) * 100)) : 0; };
-const note = (m) => { dlState.log.unshift(m); dlState.log.length = Math.min(dlState.log.length, 12); };
+const note = (m) => { try { console.log("WXDL " + m); } catch {} dlState.log.unshift(m); dlState.log.length = Math.min(dlState.log.length, 12); };
 export async function download(days = 60, cities = CITIES, low = false) {
   if (dlState.running) return dlState; Object.assign(dlState, { running: true, started: Date.now(), done: 0, total: cities.length, part: 0, pct: 0, error: null, log: [] });
   (async () => {
