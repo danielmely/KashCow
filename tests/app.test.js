@@ -592,3 +592,11 @@ test("Weather setup: only switched-on cities are traded, and the city list is va
   await w.tick(); const names = Object.keys(w.view().cities); assert.ok(names.every((k) => ["KXHIGHNY", "KXHIGHDEN"].includes(k)), "no other city is read");
   assert.deepEqual(w.config({ cities: [] }).cityList, []);
 });
+
+test("Weather profit: today's settled bets feed the menu's daily total, and the account-wide stop pauses weather", async () => {
+  const wx3 = await import("../weather.js"), t0 = Date.parse("2026-12-22T15:00:00Z");
+  const bets = [{ ticker: "KXHIGHNY-26DEC22-T40", side: "yes", status: "settled", pnl: 150, settledAt: t0 - 3600e3, cost: 50, filled: 1 }, { ticker: "KXHIGHNY-26DEC21-T40", side: "no", status: "settled", pnl: -40, settledAt: t0 - 30 * 3600e3, cost: 40, filled: 1 }, { ticker: "KXHIGHNY-26DEC22-T50", side: "no", status: "open", pnl: 0, cost: 30, filled: 1 }];
+  let posted = 0; const w = wx3.createWeather({ api: { get: async () => ({ markets: [] }), post: async () => { posted++; return {}; } }, state: { armed: true, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets, events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, now: () => t0, getJson: async () => ({}) });
+  assert.equal(w.pnlToday(), 1.5); assert.equal(w.settledRows().length, 2);
+  w.setDayStop(true); await w.tick(); assert.equal(posted, 0); assert.equal(w.state.dayStopDay, "2026-12-22"); w.setDayStop(false); assert.equal(w.state.dayStopDay, null);
+});

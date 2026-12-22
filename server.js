@@ -163,7 +163,7 @@ app.get("/api/charts", (_req, res) => res.json({ now: Date.now(), coins: Object.
 app.get("/api/charts/:coin", (req, res) => { const c = String(req.params.coin).toUpperCase(); if (!CHART_COINS[c]) return res.status(404).json({ error: "Unknown coin." }); res.json(chartData(c, { trace: req.query.trace !== "0" })); });
 // Kalshi-style market combo (admin): for chosen legs (coin:side), how often did every leg win together in history, versus if they were independent?
 // Markets of different coins close at the same moment, so they line up by close time. Optional px = each leg's live price (cents): then only past markets priced within 8¢ of it count.
-app.get("/api/admin/kcombo", users.requireOwner, (req, res) => {
+app.get("/api/admin/kcombo", users.requireUser, (req, res) => {
   const legs = String(req.query.legs || "").split(",").map((x) => x.split(":")).filter((x) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(x[0]) && ["yes", "no"].includes(x[1])).slice(0, 6);
   if (legs.length < 2 || new Set(legs.map((l) => l[0])).size !== legs.length) return res.status(400).json({ error: "Pick 2 or more different markets." });
   const k = Math.max(1, Math.min(14, Math.round(Number(req.query.k)) || 7)), px = String(req.query.px || "").split(",").map(Number), TOL = 8;
@@ -232,13 +232,14 @@ function comboRuleRun(P, by, raw) { // one combo rule over the saved history: re
 const cbRealStats = () => { const d = []; for (const b of cbLoad()) { if (b.mode !== "live") continue; for (const x of b.bets || []) if (x.mode === "live" && x.status === "done" && x.cost > 0 && Number.isFinite(x.pnl)) d.push(x); } const n = d.length, w = d.filter((x) => x.win).length, cost = d.reduce((a, x) => a + x.cost, 0), pnl = d.reduce((a, x) => a + x.pnl, 0); return n ? { n, win: Math.round(w / n * 1000) / 10, roi: cost ? Math.round(pnl / cost * 1000) / 10 : null, usd: Math.round(pnl * 100) / 100 } : { n: 0 }; };
 // Back-test realism: the real bots only take combos at or above the account's minimum chance, and the real price runs about 3% over the multiplied leg prices, so the back test applies both as floors.
 const CB_MARKUP_FLOOR = 3;
-app.get("/api/admin/kcombo/rule", users.requireOwner, (req, res) => {
+app.get("/api/admin/kcombo/rule", users.requireUser, (req, res) => {
+  if (!cbBusyOk(req, res)) return;
   const q = req.query, num = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
   const coins = String(q.coins || "BTC,ETH,SOL,XRP,DOGE,NEAR").split(",").filter((c) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(c)), n = Math.round(num(q.n, 3, 2, 6));
   if (coins.length < n) return res.status(400).json({ error: "Pick at least " + n + " coins." });
   let kmin = Math.round(num(q.kmin, 2, 1, 14)), kmax = Math.round(num(q.kmax, 4, 1, 14)); if (kmin > kmax) [kmin, kmax] = [kmax, kmin];
   const minLeg = num(q.minLeg, 85, 50, 99), minCombo = num(q.minCombo, 0, 0, 99), markup = num(q.markup, 0, 0, 100), bet = num(q.bet, 10, 1, 100000), all = q.mode === "all", maxCombos = Math.round(num(q.maxCombos, 5, 1, 20));
-  const rk = cbRisk(), minC = Math.max(minCombo, Number(rk.minCombo) || 0), mk = Math.max(markup, CB_MARKUP_FLOOR);
+  const rk = cbRisk(req.uid), minC = Math.max(minCombo, Number(rk.minCombo) || 0), mk = Math.max(markup, CB_MARKUP_FLOOR);
   res.json({ params: { coins, n, kmin, kmax, minLeg, minCombo: minC, markup: mk, bet, mode: all ? "all" : "top", maxCombos }, floors: { minCombo: minC !== minCombo ? minC : null, markup: mk !== markup ? mk : null }, real: cbRealStats(), wins: comboRuleRun({ n, kmin, kmax, minLeg, minCombo: minC, markup: mk, bet, all, maxCombos }, comboRuleBy(coins)) });
 });
 // Find best combination: tries many leg counts, time windows and minimum-price levels on the saved history and returns the steadiest few (the lower of the 90-day and 365-day return, so one hot stretch cannot win).
@@ -258,7 +259,8 @@ app.get("/api/admin/kcombo/best", users.requireOwner, (req, res) => { (async () 
   const picked = []; for (const n of [3, 4, 5, 6]) picked.push(...out.filter((x) => x.rule.n === n).slice(0, 2)); out.length = 0; out.push(...picked);
   res.json({ tried, markup, bet, minCombo: minFloor, real: cbRealStats(), best: out });
   })().catch((e) => res.status(500).json({ error: String(e.message || e).slice(0, 200) })); });
-app.get("/api/admin/kcombo/test", users.requireOwner, (req, res) => {
+app.get("/api/admin/kcombo/test", users.requireUser, (req, res) => {
+  if (!cbBusyOk(req, res)) return;
   const legs = String(req.query.legs || "").split(",").map((x) => x.split(":")).filter((x) => ["BTC", "ETH", "SOL", "XRP", "DOGE", "NEAR"].includes(x[0]) && ["yes", "no"].includes(x[1])).slice(0, 6);
   if (legs.length < 2 || new Set(legs.map((l) => l[0])).size !== legs.length) return res.status(400).json({ error: "Pick 2 or more different markets." });
   const k = Math.max(1, Math.min(14, Math.round(Number(req.query.k)) || 7)), markup = Math.max(0, Math.min(200, Number(req.query.markup) || 0)), bet = Math.max(1, Math.min(100000, Number(req.query.bet) || 10)), near = req.query.near === "1", px = String(req.query.px || "").split(",").map(Number);
@@ -1260,21 +1262,21 @@ async function cbRecentRefresh() { try { const risk = cbRisk(), mc = risk.minCom
     CB_RECENT.set(b.id, { at: Date.now(), bt }); await new Promise((r) => setImmediate(r)); } } catch (e) { console.log("CBRECENT failed " + e.message); } }
 { const t1 = setTimeout(cbRecentRefresh, 180000), t2 = setInterval(cbRecentRefresh, 6 * 3600000); if (t1.unref) t1.unref(); if (t2.unref) t2.unref(); }
 const cbStats = (b) => { const d = b.bets.filter((x) => x.status === "done"), cs = d.reduce((a, x) => a + (x.cost > 0 ? x.cost : 0), 0), roi = cs ? Math.round(d.reduce((a, x) => a + (x.cost > 0 ? x.pnl || 0 : 0), 0) / cs * 1000) / 10 : null, pn = d.filter((x) => x.p > 0), avgP = pn.length ? Math.round(pn.reduce((a, x) => a + x.p, 0) / pn.length * 10) / 10 : null; return { roi, avgP, bets: d.length, open: b.bets.filter((x) => x.status === "open").length, win: d.length ? Math.round(d.filter((x) => x.win).length / d.length * 1000) / 10 : null, pnl: Math.round(d.reduce((a, x) => a + (x.pnl || 0), 0) * 100) / 100, ...(() => { const P = etPeriods(), o = { today: 0, week: 0, month: 0 }; for (const x of d) { if (!x.closeAt) continue; const k = P.f(x.closeAt); if (k === P.day) o.today += x.pnl || 0; if (k >= P.wk) o.week += x.pnl || 0; if (k.slice(0, 7) === P.mo) o.month += x.pnl || 0; } for (const k of Object.keys(o)) o[k] = Math.round(o[k] * 100) / 100; return o; })(), skipped: b.skips || 0, why: b.why || {}, ...(() => { const rc = CB_RECENT.get(b.id); if (!rc) return {}; const rr = cs ? d.reduce((a, x) => a + (x.cost > 0 ? x.pnl || 0 : 0), 0) / cs * 100 : null; return { bt: rc.bt, pause: dayrule.pauseFlag({ realBets: d.length, realRoi: rr, bt30: rc.bt[30] && rc.bt[30].roi, bt30n: rc.bt[30] && rc.bt[30].n }) }; })() }; };
-app.get("/api/admin/kcombo/bots", users.requireOwner, (_req, res) => res.json({ bots: cbLoad().map((b) => ({ id: b.id, name: b.name, mode: b.mode, on: b.on, rule: b.rule, maxExtra: b.maxExtra, dailyCap: b.dailyCap, stats: cbStats(b), recent: b.bets.slice(-12).reverse() })) }));
-app.post("/api/admin/kcombo/bots", users.requireOwner, wrap(async (req, res) => {
-  const b = req.body || {}, L = cbLoad();
+app.get("/api/admin/kcombo/bots", users.requireUser, (req, res) => res.json({ bots: cbLoad().filter((b) => cbMine(b, req.uid)).map((b) => ({ id: b.id, name: b.name, mode: b.mode, on: b.on, rule: b.rule, maxExtra: b.maxExtra, dailyCap: b.dailyCap, stats: cbStats(b), recent: b.bets.slice(-12).reverse() })) }));
+app.post("/api/admin/kcombo/bots", users.requireUser, wrap(async (req, res) => {
+  const b = req.body || {}, L = cbLoad(), own = cbIsOwn(req.uid), subOk = () => { if (!own && !users.isSubscribed(req.uid)) throw new Error("Live combo bots need an active subscription."); if (!users.hasKalshiKey(req.uid)) throw new Error("Add your Kalshi key first."); };
   if (b.action === "create") {
     const rule = cbClean(b.rule || {}); if (rule.coins.length < rule.n) throw new Error("Pick at least " + rule.n + " coins.");
-    const live = b.mode === "live"; if (live && !b.liveOk) throw new Error("Confirm live betting first.");
-    if (L.length >= 25) throw new Error("Too many combo bots. Delete one first.");
+    const live = b.mode === "live"; if (live && !b.liveOk) throw new Error("Confirm live betting first."); if (live) subOk();
+    if (L.filter((x) => cbMine(x, req.uid)).length >= (own ? 25 : 5)) throw new Error("Too many combo bots. Delete one first.");
     L.push({ id: "cb" + Date.now().toString(36), uid: req.uid, name: String(b.name || "Combo bot").slice(0, 40), mode: live ? "live" : "paper", on: true, rule, maxExtra: Math.max(0, Math.min(50, Number(b.maxExtra) || 3)), dailyCap: Math.max(1, Math.min(500, Number(b.dailyCap) || 20)), created: Date.now(), bets: [], fired: {}, spent: {}, skips: 0 });
   } else if (b.action === "update") {
-    const i = L.findIndex((x) => x.id === b.id); if (i < 0) throw new Error("No such bot."); const o = L[i], rule = cbClean({ ...o.rule, ...(b.rule || {}) });
+    const i = L.findIndex((x) => x.id === b.id && cbMine(x, req.uid)); if (i < 0) throw new Error("No such bot."); const o = L[i], rule = cbClean({ ...o.rule, ...(b.rule || {}) });
     if (rule.coins.length < rule.n) throw new Error("Pick at least " + rule.n + " coins.");
     o.rule = rule; if (b.name != null) o.name = String(b.name || o.name).slice(0, 40);
     if (b.maxExtra != null && b.maxExtra !== "") o.maxExtra = Math.max(0, Math.min(50, Number(b.maxExtra) || 0));
     if (b.dailyCap != null && b.dailyCap !== "") o.dailyCap = Math.max(1, Math.min(500, Number(b.dailyCap) || 20));
-  } else { const i = L.findIndex((x) => x.id === b.id); if (i < 0) throw new Error("No such bot."); if (b.action === "toggle") { if (!L[i].on && L[i].mode === "live" && !b.liveOk) throw new Error("Confirm live betting first."); L[i].on = !L[i].on; } else if (b.action === "delete") L.splice(i, 1); }
+  } else { const i = L.findIndex((x) => x.id === b.id && cbMine(x, req.uid)); if (i < 0) throw new Error("No such bot."); if (b.action === "toggle") { if (!L[i].on && L[i].mode === "live" && !b.liveOk) throw new Error("Confirm live betting first."); if (!L[i].on && L[i].mode === "live") subOk(); L[i].on = !L[i].on; } else if (b.action === "delete") L.splice(i, 1); }
   cbSave(); res.json({ ok: true });
 }));
 // ---- Strategy labs (admin): buy early and sell later, overshoot fade, Bitcoin lead-lag, maker sim, cross-market gap. Paper/backtest only. ----
@@ -1548,7 +1550,9 @@ app.get("/api/admin/analyst/scan", users.requireOwner, wrap(async (req, res) => 
 }));
 const CRISK_FILE = () => path.join(process.env.DATA_DIR || "./data", "combo-risk.json");
 let crisk = null; const etDay = (t) => new Date(t || Date.now()).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-const cbRisk = () => { if (!crisk) { try { crisk = JSON.parse(fs.readFileSync(CRISK_FILE(), "utf8")); } catch { crisk = {}; } crisk = { perBetCap: 5, maxOpen: 25, dailyLoss: 20, profitGoal: 0, minCombo: 70, maxPrice: 0, ...crisk }; } return crisk; };
+const cbHeavy = new Map(), cbBusyOk = (req, res) => { if (cbIsOwn(req.uid)) return true; const t = Date.now(), last = cbHeavy.get(req.uid) || 0; if (t - last < 6000) { res.status(429).json({ error: "One moment, then try again." }); return false; } cbHeavy.set(req.uid, t); return true; }; // other accounts get one history check every few seconds
+const cbIsOwn = (uid) => !uid || users.isOwner(uid), cbMine = (b, uid) => (cbIsOwn(uid) ? !b.uid || users.isOwner(b.uid) : b.uid === uid); // the owner keeps every older bot
+const cbRisk = (uid) => { if (!crisk) { try { crisk = JSON.parse(fs.readFileSync(CRISK_FILE(), "utf8")); } catch { crisk = {}; } crisk = { perBetCap: 5, maxOpen: 25, dailyLoss: 20, profitGoal: 0, minCombo: 70, maxPrice: 0, ...crisk }; } if (!uid || users.isOwner(uid)) return crisk; /* every other account has its own, smaller limits */ if (!crisk.users) crisk.users = {}; return (crisk.users[uid] = { perBetCap: 2, maxOpen: 10, dailyLoss: 10, profitGoal: 0, minCombo: 70, maxPrice: 0, ...crisk.users[uid] }); };
 const cbRiskSave = () => { try { fs.writeFileSync(CRISK_FILE(), JSON.stringify(crisk)); } catch {} };
 // Combined daily profit stop: one dollar target for the owner's real stack bots and real combo bots together (today's settled profit minus losses). Once reached, every bot stops placing bets until tomorrow (ET). Raising or clearing the target resumes them.
 const DAYSTOP_FILE = () => path.join(process.env.DATA_DIR || "./data", "day-stop.json");
@@ -1578,14 +1582,15 @@ async function dsCheck() {
 }, 30000); if (t.unref) t.unref(); }
 app.get("/api/admin/daystop", users.requireOwner, wrap(async (_req, res) => { const d = dsLoad(); res.json({ target: d.target || 0, loss: d.loss || 0, hit: dsHitToday() ? d.hit : null, today: await dsToday() }); }));
 app.post("/api/admin/daystop", users.requireOwner, wrap(async (req, res) => { const d = dsLoad(), b = req.body || {}, fx = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(1e7, Math.round(n * 100) / 100) : 0; }; if (b.target !== undefined) d.target = fx(b.target); if (b.loss !== undefined) d.loss = fx(b.loss); dsSave(); await dsCheck(); const t = await dsToday(); res.json({ target: d.target || 0, loss: d.loss || 0, hit: dsHitToday() ? d.hit : null, today: t }); }));
-const cbLiveToday = () => { let pnl = 0, open = 0, n = 0; const d = etDay(); for (const b of cbLoad()) for (const x of b.bets) { if (x.mode !== "live") continue; if (x.status === "open") open += x.cost || 0; if (x.status === "done" && etDay(x.closeAt) === d) { pnl += x.pnl || 0; n++; } } const rk = cbRisk(); return { pnl: Math.round(pnl * 100) / 100, open: Math.round(open * 100) / 100, n, halt: rk.dailyLoss > 0 && pnl <= -rk.dailyLoss ? "loss" : dsHitToday() ? "profit" : rk.profitGoal > 0 && pnl >= rk.profitGoal ? "profit" : "" }; };
-app.get("/api/admin/kcombo/risk", users.requireOwner, (_req, res) => res.json({ risk: cbRisk(), today: cbLiveToday(), on: cbLoad().filter((b) => b.mode === "live" && b.on).length }));
-app.post("/api/admin/kcombo/risk", users.requireOwner, wrap(async (req, res) => {
-  const b = req.body || {}, rk = cbRisk();
-  if (b.action === "kill") { for (const x of cbLoad()) if (x.mode === "live") x.on = false; cbSave(); try { const send = comboSend(req.uid), l = await send("GET", "/communications/rfqs?status=open"); for (const r of l.rfqs || []) { try { await send("DELETE", "/communications/rfqs/" + encodeURIComponent(r.id || r.rfq_id)); } catch {} } } catch {} console.log("COMBO-BOT kill switch"); return res.json({ ok: true }); }
+const cbLiveToday = (uid) => { let pnl = 0, open = 0, n = 0; const d = etDay(); for (const b of cbLoad()) { if (!cbMine(b, uid)) continue; for (const x of b.bets) { if (x.mode !== "live") continue; if (x.status === "open") open += x.cost || 0; if (x.status === "done" && etDay(x.closeAt) === d) { pnl += x.pnl || 0; n++; } } } const rk = cbRisk(uid); return { pnl: Math.round(pnl * 100) / 100, open: Math.round(open * 100) / 100, n, halt: rk.dailyLoss > 0 && pnl <= -rk.dailyLoss ? "loss" : cbIsOwn(uid) && dsHitToday() ? "profit" : rk.profitGoal > 0 && pnl >= rk.profitGoal ? "profit" : "" }; };
+app.get("/api/admin/kcombo/risk", users.requireUser, (req, res) => res.json({ risk: { ...cbRisk(req.uid), users: undefined }, today: cbLiveToday(req.uid), on: cbLoad().filter((b) => cbMine(b, req.uid) && b.mode === "live" && b.on).length }));
+app.post("/api/admin/kcombo/risk", users.requireUser, wrap(async (req, res) => {
+  const b = req.body || {}, rk = cbRisk(req.uid), own = cbIsOwn(req.uid);
+  if (b.action === "kill") { for (const x of cbLoad()) if (x.mode === "live" && cbMine(x, req.uid)) x.on = false; cbSave(); try { const send = comboSend(req.uid), l = await send("GET", "/communications/rfqs?status=open"); for (const r of l.rfqs || []) { try { await send("DELETE", "/communications/rfqs/" + encodeURIComponent(r.id || r.rfq_id)); } catch {} } } catch {} console.log("COMBO-BOT kill switch"); return res.json({ ok: true }); }
   const n = (v, d, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d));
   rk.perBetCap = n(b.perBetCap, rk.perBetCap, 1, 500); rk.maxOpen = n(b.maxOpen, rk.maxOpen, 1, 5000); rk.dailyLoss = n(b.dailyLoss, rk.dailyLoss, 0, 5000); rk.profitGoal = n(b.profitGoal, rk.profitGoal, 0, 5000); rk.minCombo = n(b.minCombo, rk.minCombo, 0, 99); rk.maxPrice = n(b.maxPrice, rk.maxPrice, 0, 99);
-  cbRiskSave(); res.json({ ok: true, risk: rk });
+  if (!own) { rk.perBetCap = Math.min(rk.perBetCap, 25); rk.maxOpen = Math.min(rk.maxOpen, 250); rk.dailyLoss = Math.max(1, Math.min(rk.dailyLoss || 10, 500)); rk.minCombo = Math.max(50, rk.minCombo); } // other accounts always keep a daily loss limit
+  cbRiskSave(); res.json({ ok: true, risk: { ...rk, users: undefined } });
 }));
 // 30-day combo report: once every live combo bot (the set that existed when this was switched on) has finished 30 full Eastern days, one full data report is sent to the owner's inbox and Telegram. The CSV stays downloadable from the combo page.
 const cbRepFile = (n) => path.join(process.env.DATA_DIR || "./data", n);
@@ -1668,7 +1673,8 @@ async function cbTick() {
         const legs = u.map((x) => ({ coin: x.coin, side: x.side, px: x.px, ticker: x.ticker }));
         if (bot.mode === "paper") { const c = p * (1 + R.markup / 100) + 1; if (!(c >= 1 && c < 99)) continue; bot.bets.push({ t: now, closeAt: key * 1000, legs, p: Math.round(p * 10) / 10, cost: Math.round((c + strat.feeC(c)) * 100) / 100, stake: R.bet, mode: "paper", status: "open" }); continue; }
         try {
-          const rk = cbRisk(), lt = cbLiveToday(), stake = Math.min(R.bet, rk.perBetCap);
+          const rk = cbRisk(bot.uid), lt = cbLiveToday(bot.uid), stake = Math.min(R.bet, rk.perBetCap);
+          if (!cbIsOwn(bot.uid) && !users.isSubscribed(bot.uid)) { why(bot, "error"); continue; } // live combos for other accounts need an active subscription
           if (p < rk.minCombo) { why(bot, "lowChance"); shAdd(bot, "lowChance", legs, p, null, key * 1000); lqEnqueue(bot, legs, key * 1000); continue; }
           if (lt.halt) { why(bot, "stoppedForDay"); continue; }
           if (lt.open + stake > rk.maxOpen) { why(bot, "maxOpen"); continue; }
