@@ -132,3 +132,21 @@ export function sweep(data, minBets = 25) {
   rows.sort((a, b) => sc(b) - sc(a));
   return { tested: rows.length, positiveBothHalves: good.length, avgPnl: rows.length ? r2(rows.reduce((a, r) => a + r.pnl, 0) / rows.length) : null, top: rows.slice(0, 10), base: simulate(data, {}) };
 }
+
+const FULL = { hour: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], edge: [4, 6, 8, 10, 12, 16, 20], sigma: [0.6, 0.8, 1, 1.2, 1.5, 1.8], bias: [-1, -0.5, 0, 0.5, 1, 1.5], minWin: [0.5, 0.55, 0.6, 0.7, 0.8] };
+export const bestFile = () => path.join(DIR(), "best.json");
+export const loadBest = () => { try { return JSON.parse(fs.readFileSync(bestFile(), "utf8")); } catch { return null; } };
+// the same search as sweep() but over a finer grid, in small slices so the live bots are never starved
+export async function sweepFull(data, minBets = 25, grid = FULL, onProgress = () => {}) {
+  const rows = []; let k = 0; const total = grid.hour.length * grid.edge.length * grid.sigma.length * grid.bias.length * grid.minWin.length;
+  for (const hour of grid.hour) for (const edge of grid.edge) for (const sigma of grid.sigma) for (const bias of grid.bias) for (const minWin of grid.minWin) {
+    const r = simulate(data, { hour, edge, sigma, bias, minWin }); if (r.bets >= minBets) rows.push(r);
+    if (++k % 25 === 0) { onProgress(k / total); await new Promise((res) => setImmediate(res)); }
+  }
+  const sc = (r) => Math.min(r.older.pnl, r.newer.pnl), good = rows.filter((r) => r.older.pnl > 0 && r.newer.pnl > 0);
+  rows.sort((a, b) => sc(b) - sc(a));
+  const byHour = {}; for (const r of rows) { const h = r.params.hour; (byHour[h] ||= []).push(r.pnl); }
+  const out = { at: Date.now(), tested: rows.length, grid: total, positiveBothHalves: good.length, avgPnl: rows.length ? r2(rows.reduce((a, r) => a + r.pnl, 0) / rows.length) : null, top: rows.slice(0, 10), base: simulate(data, {}), byHour: Object.fromEntries(Object.entries(byHour).map(([h, a]) => [h, r2(a.reduce((x, y) => x + y, 0) / a.length)])) };
+  try { fs.mkdirSync(DIR(), { recursive: true }); fs.writeFileSync(bestFile(), JSON.stringify(out)); } catch {}
+  return out;
+}

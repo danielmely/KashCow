@@ -580,6 +580,6 @@ test("Weather backtest: local times convert, replay buys the right side, sweep r
   }
   const data = { KXHIGHNY: { series: "KXHIGHNY", days } }, r = wb.simulate(data, { hour: 13 });
   assert.ok(r.bets > 0 && r.pnl > 0, "a cheap right bracket is bought and wins");
-  const sw = wb.sweep(data, 5); assert.ok(sw.tested > 100 && sw.top.length > 0);
+  const sw = await wb.sweepFull(data, 5, { hour: [11, 13], edge: [8, 12], sigma: [1], bias: [0, 0.6], minWin: [0.55] }); assert.ok(sw.tested >= 3 && sw.top.length > 0);
   const sc = (x) => Math.min(x.older.pnl, x.newer.pnl); for (let i = 1; i < sw.top.length; i++) assert.ok(sc(sw.top[i - 1]) >= sc(sw.top[i]), "sorted by the worse half");
 });
