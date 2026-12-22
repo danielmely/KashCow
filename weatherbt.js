@@ -4,7 +4,7 @@
 import fs from "fs";
 import path from "path";
 import { feeC } from "./strategy.js";
-import { CITIES, bracketOf, bracketProb, modelFor, localParts } from "./weather.js";
+import { CITIES, CITIES_LOW, bracketOf, bracketProb, modelFor, localParts } from "./weather.js";
 const BASE = "https://external-api.kalshi.com/trade-api/v2";
 const UA = { "User-Agent": "KashCow/1.0 (weather backtest)", Accept: "application/json" };
 const DIR = () => path.join(process.env.DATA_DIR || "./data", "weatherhist");
@@ -22,9 +22,9 @@ export function localToUtc(y, m, d, h, tz) { // UTC ms of a local wall-clock tim
 const fileOf = (series) => path.join(DIR(), series + ".json");
 export const loadHist = (series) => { try { return JSON.parse(fs.readFileSync(fileOf(series), "utf8")); } catch { return { series, days: {} }; } };
 const saveHist = (h) => { try { fs.mkdirSync(DIR(), { recursive: true }); fs.writeFileSync(fileOf(h.series), JSON.stringify(h)); } catch {} };
-export function histInfo() {
+export function histInfo(list = CITIES) {
   const out = {}; let total = 0;
-  for (const c of CITIES) { const h = loadHist(c[0]), ks = Object.keys(h.days).sort(); out[c[0]] = { name: c[1], days: ks.length, from: ks[0] || null, to: ks[ks.length - 1] || null }; total += ks.length; }
+  for (const c of list) { const h = loadHist(c[0]), ks = Object.keys(h.days).sort(); out[c[0]] = { name: c[1], days: ks.length, from: ks[0] || null, to: ks[ks.length - 1] || null }; total += ks.length; }
   return { cities: out, total };
 }
 async function getJson(url, tries = 5) {
@@ -53,16 +53,18 @@ async function candles(series, m, hist) {
   for (const u of urls) { try { const j = await getJson(u, 4); const c = (j.candlesticks || []).map((x) => { const d = (o) => (o && o.close_dollars != null && o.close_dollars !== "" ? Math.round(Number(o.close_dollars) * 100) : null); return [x.end_period_ts, d(x.yes_bid), d(x.yes_ask)]; }).filter((x) => x[1] != null && x[2] != null); if (c.length) return c; } catch {} }
   return [];
 }
-async function temps(c, from, to) { // {date: {obs:[24], fc:[24]}} in local hours
+async function temps(c, from, to, neg = false) { // {date: {obs:[24], fc:[24]}} in local hours
   const j = await getJson(`https://previous-runs-api.open-meteo.com/v1/forecast?latitude=${c[2]}&longitude=${c[3]}&hourly=temperature_2m,temperature_2m_previous_day1&temperature_unit=fahrenheit&timezone=${encodeURIComponent(c[4])}&start_date=${from}&end_date=${to}`);
   const tm = (j.hourly && j.hourly.time) || [], a = j.hourly.temperature_2m || [], b = j.hourly.temperature_2m_previous_day1 || [], out = {};
-  tm.forEach((s, i) => { const d = s.slice(0, 10), h = Number(s.slice(11, 13)); const o = (out[d] ||= { obs: Array(24).fill(null), fc: Array(24).fill(null) }); o.obs[h] = Number.isFinite(a[i]) ? Math.round(a[i] * 10) / 10 : null; o.fc[h] = Number.isFinite(b[i]) ? Math.round(b[i] * 10) / 10 : null; });
+  tm.forEach((s, i) => { const d = s.slice(0, 10), h = Number(s.slice(11, 13)); const o = (out[d] ||= { obs: Array(24).fill(null), fc: Array(24).fill(null) }); const sg = neg ? -1 : 1; o.obs[h] = Number.isFinite(a[i]) ? Math.round(sg * a[i] * 10) / 10 : null; o.fc[h] = Number.isFinite(b[i]) ? Math.round(sg * b[i] * 10) / 10 : null; });
   return out;
 }
+// a low-temperature bracket [lo,hi] becomes [-hi,-lo] once temperatures are negated; the contract and its prices do not change
+export const mir = (b, low) => (b && low ? [-b[1], -b[0]] : b);
 export const dlState = { running: false, started: 0, city: "", done: 0, total: 0, part: 0, pct: 0, error: null, log: [] };
 const setPct = () => { dlState.pct = dlState.total ? Math.min(100, Math.round(((dlState.done + dlState.part) / dlState.total) * 100)) : 0; };
 const note = (m) => { dlState.log.unshift(m); dlState.log.length = Math.min(dlState.log.length, 12); };
-export async function download(days = 60, cities = CITIES) {
+export async function download(days = 60, cities = CITIES, low = false) {
   if (dlState.running) return dlState; Object.assign(dlState, { running: true, started: Date.now(), done: 0, total: cities.length, part: 0, pct: 0, error: null, log: [] });
   (async () => {
     try {
@@ -71,14 +73,14 @@ export async function download(days = 60, cities = CITIES) {
         dlState.city = c[1]; dlState.part = 0; setPct(); const H = loadHist(c[0]);
         try {
           const ms = await settledMarkets(c[0], sinceTs), byDay = new Map(); for (const m of ms) { const d = dayOfTicker(m.ticker); if (d) (byDay.get(d) || byDay.set(d, []).get(d)).push(m); }
-          let tp = null; try { tp = await temps(c, from, to); } catch (e) { note(`${c[1]}: temperatures failed (${String(e.message).slice(0, 50)})`); }
+          let tp = null; try { tp = await temps(c, from, to, low); } catch (e) { note(`${c[1]}: temperatures failed (${String(e.message).slice(0, 50)})`); }
           const need = [...byDay.keys()].filter((d) => !H.days[d] && tp && tp[d] && tp[d].obs.some((x) => x != null) && tp[d].fc.some((x) => x != null)).sort();
           let n = 0, k = 0; dlState.part = need.length ? 0.1 : 1; setPct(); // settled list and temperatures are the first tenth of a city
           for (const d of need) {
-            const list = byDay.get(d), high = Number(list[0].expiration_value); if (!Number.isFinite(high)) continue;
-            const near = list.filter((m) => { const b = bracketOf(m); return b && b[1] >= high - 8 && b[0] <= high + 8; }), mk = [];
+            const list = byDay.get(d), high = (low ? -1 : 1) * Number(list[0].expiration_value); if (!Number.isFinite(high)) continue;
+            const near = list.filter((m) => { const b = mir(bracketOf(m), low); return b && b[1] >= high - 8 && b[0] <= high + 8; }), mk = [];
             const hist = Date.parse(list[0].close_time) < Date.parse("2026-11-02T00:00:00Z");
-            for (const m of near) { const cd = await candles(c[0], m, hist); await sleep(350); if (cd.length) { const b = bracketOf(m); mk.push({ t: m.ticker, lo: b[0] === -Infinity ? -999 : b[0], hi: b[1] === Infinity ? 999 : b[1], won: m.result === "yes" ? 1 : 0, c: cd }); } }
+            for (const m of near) { const cd = await candles(c[0], m, hist); await sleep(350); if (cd.length) { const b = mir(bracketOf(m), low); mk.push({ t: m.ticker, lo: b[0] === -Infinity ? -999 : b[0], hi: b[1] === Infinity ? 999 : b[1], won: m.result === "yes" ? 1 : 0, c: cd }); } }
             k++; dlState.part = 0.1 + 0.9 * (k / need.length); setPct();
             if (mk.length >= 3) { H.days[d] = { high, obs: tp[d].obs, fc: tp[d].fc, m: mk }; n++; if (n % 5 === 0) saveHist(H); }
           }
@@ -92,12 +94,12 @@ export async function download(days = 60, cities = CITIES) {
 }
 export const DEFAULTS = { hour: 13, edge: 8, sigma: 1, bias: 0.6, minWin: 0.55, stake: 3, slip: 1, maxPer: 3, dayCap: 9 };
 // replay one set of settings over the downloaded days. Returns totals, by half, by city.
-export function simulate(data, P0 = {}, daysFilter = null) {
+export function simulate(data, P0 = {}, daysFilter = null, list = CITIES) {
   const P = { ...DEFAULTS, ...P0 }, all = [], cutDays = [];
   for (const [series, H] of Object.entries(data)) cutDays.push(...Object.keys(H.days));
   const uniq = [...new Set(cutDays)].sort(), mid = uniq[Math.floor(uniq.length / 2)] || "", city = {};
   let bets = 0, wins = 0, pnl = 0, old = { n: 0, pnl: 0 }, nw = { n: 0, pnl: 0 }, cost = 0;
-  for (const c of CITIES) {
+  for (const c of list) {
     const H = data[c[0]]; if (!H) continue; const tz = c[4];
     for (const [d, D] of Object.entries(H.days)) {
       if (daysFilter && !daysFilter(d)) continue;
@@ -125,7 +127,7 @@ export function simulate(data, P0 = {}, daysFilter = null) {
   }
   return { params: P, days: uniq.length, bets, wins, winRate: bets ? r2(wins / bets) : null, pnl: r2(pnl), roi: cost ? r2((pnl / cost) * 100) : null, older: { n: old.n, pnl: r2(old.pnl) }, newer: { n: nw.n, pnl: r2(nw.pnl) }, city: Object.fromEntries(Object.entries(city).map(([k, v]) => [k, { n: v.n, w: v.w, pnl: r2(v.pnl) }])) };
 }
-export const loadAll = () => Object.fromEntries(CITIES.map((c) => [c[0], loadHist(c[0])]));
+export const loadAll = (list = CITIES) => Object.fromEntries(list.map((c) => [c[0], loadHist(c[0])]));
 // try many setting combinations, rank by the worse of the older / newer half so a lucky stretch cannot win
 export function sweep(data, minBets = 25) {
   const grid = { hour: [9, 11, 13, 15, 17], edge: [5, 8, 12, 16, 20], sigma: [0.7, 1, 1.3, 1.6], bias: [-0.6, 0, 0.6, 1.2], minWin: [0.5, 0.6, 0.7] }, rows = [];
@@ -136,19 +138,19 @@ export function sweep(data, minBets = 25) {
 }
 
 const FULL = { hour: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], edge: [4, 6, 8, 10, 12, 16, 20], sigma: [0.6, 0.8, 1, 1.2, 1.5, 1.8], bias: [-1, -0.5, 0, 0.5, 1, 1.5], minWin: [0.5, 0.55, 0.6, 0.7, 0.8] };
-export const bestFile = () => path.join(DIR(), "best.json");
-export const loadBest = () => { try { return JSON.parse(fs.readFileSync(bestFile(), "utf8")); } catch { return null; } };
+export const bestFile = (tag = "") => path.join(DIR(), "best" + tag + ".json");
+export const loadBest = (tag = "") => { try { return JSON.parse(fs.readFileSync(bestFile(tag), "utf8")); } catch { return null; } };
 // the same search as sweep() but over a finer grid, in small slices so the live bots are never starved
-export async function sweepFull(data, minBets = 25, grid = FULL, onProgress = () => {}) {
+export async function sweepFull(data, minBets = 25, grid = FULL, onProgress = () => {}, list = CITIES, tag = "") {
   const rows = []; let k = 0; const total = grid.hour.length * grid.edge.length * grid.sigma.length * grid.bias.length * grid.minWin.length;
   for (const hour of grid.hour) for (const edge of grid.edge) for (const sigma of grid.sigma) for (const bias of grid.bias) for (const minWin of grid.minWin) {
-    const r = simulate(data, { hour, edge, sigma, bias, minWin }); if (r.bets >= minBets) rows.push(r);
+    const r = simulate(data, { hour, edge, sigma, bias, minWin }, null, list); if (r.bets >= minBets) rows.push(r);
     if (++k % 25 === 0) { onProgress(k / total); await new Promise((res) => setImmediate(res)); }
   }
   const sc = (r) => Math.min(r.older.pnl, r.newer.pnl), good = rows.filter((r) => r.older.pnl > 0 && r.newer.pnl > 0);
   rows.sort((a, b) => sc(b) - sc(a));
   const byHour = {}; for (const r of rows) { const h = r.params.hour; (byHour[h] ||= []).push(r.pnl); }
-  const out = { at: Date.now(), tested: rows.length, grid: total, positiveBothHalves: good.length, avgPnl: rows.length ? r2(rows.reduce((a, r) => a + r.pnl, 0) / rows.length) : null, top: rows.slice(0, 10), base: simulate(data, {}), byHour: Object.fromEntries(Object.entries(byHour).map(([h, a]) => [h, r2(a.reduce((x, y) => x + y, 0) / a.length)])) };
-  try { fs.mkdirSync(DIR(), { recursive: true }); fs.writeFileSync(bestFile(), JSON.stringify(out)); } catch {}
+  const out = { at: Date.now(), tested: rows.length, grid: total, positiveBothHalves: good.length, avgPnl: rows.length ? r2(rows.reduce((a, r) => a + r.pnl, 0) / rows.length) : null, top: rows.slice(0, 10), base: simulate(data, {}, null, list), byHour: Object.fromEntries(Object.entries(byHour).map(([h, a]) => [h, r2(a.reduce((x, y) => x + y, 0) / a.length)])) };
+  try { fs.mkdirSync(DIR(), { recursive: true }); fs.writeFileSync(bestFile(tag), JSON.stringify(out)); } catch {}
   return out;
 }

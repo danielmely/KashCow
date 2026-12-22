@@ -584,6 +584,21 @@ test("Weather backtest: local times convert, replay buys the right side, sweep r
   const sc = (x) => Math.min(x.older.pnl, x.newer.pnl); for (let i = 1; i < sw.top.length; i++) assert.ok(sc(sw.top[i - 1]) >= sc(sw.top[i]), "sorted by the worse half");
 });
 
+test("Weather lows: mirroring the numbers gives the right chance for a day's lowest temperature", async () => {
+  const wb = await import("../weatherbt.js"), w = await import("../weather.js"), Phi = w.Phi;
+  assert.deepEqual(wb.mir([34, 35], true), [-35, -34]); assert.deepEqual(wb.mir([-Infinity, 29], true), [-29, Infinity]); assert.deepEqual(wb.mir([34, 35], false), [34, 35]);
+  // direct chance that the day's low rounds into [lo, hi] when it is ~Normal(m, s) and can only be at or below the lowest reading so far (minObs)
+  const direct = (lo, hi, m, s, minObs) => { const c = minObs + 0.5, up = Math.min(hi + 0.5, c); return Math.max(0, (Phi((up - m) / s) - Phi((lo - 0.5 - m) / s)) / Phi((c - m) / s)); };
+  for (const [lo, hi, m, s, o] of [[34, 35, 35.2, 1.4, 36], [30, 31, 32, 2, 33], [38, 39, 36, 1, 37]]) {
+    const [a, b] = wb.mir([lo, hi], true);
+    assert.ok(Math.abs(w.bracketProb(a, b, -m, s, -o) - direct(lo, hi, m, s, o)) < 1e-9, "mirrored chance matches the direct low-temperature chance");
+  }
+  const days = {}, t = Array(24).fill(-30);
+  for (let k = 0; k < 6; k++) days["2026-11-0" + (k + 1)] = { high: -30, obs: t, fc: t, m: [{ t: "a", lo: -31, hi: -30, won: 1, c: [[0, 20, 30], [3e9, 20, 30]] }, { t: "b", lo: -35, hi: -34, won: 0, c: [[0, 3, 8], [3e9, 3, 8]] }] };
+  const r = wb.simulate({ KXLOWTNYC: { series: "KXLOWTNYC", days } }, { hour: 13, bias: 0, edge: 2, minWin: 0.3 }, null, w.CITIES_LOW);
+  assert.ok(r.bets > 0 && r.days === 6); assert.equal(w.CITIES_LOW.length, 10); assert.equal(wb.histInfo(w.CITIES_LOW).cities.KXLOWTNYC.name, "New York");
+});
+
 test("Weather setup: only switched-on cities are traded, and the city list is validated", async () => {
   const wx2 = await import("../weather.js"), seen = [];
   const w = wx2.createWeather({ api: { get: async () => ({ markets: [] }), post: async () => ({}) }, state: { armed: false, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, getJson: async (u) => { seen.push(u); return { markets: [], hourly: { time: [], temperature_2m: [] }, features: [] }; } });

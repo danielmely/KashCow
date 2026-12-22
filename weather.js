@@ -15,6 +15,14 @@ export const CITIES = [
   ["KXHIGHTDC", "Washington DC", 38.85, -77.04, "America/New_York"], ["KXHIGHTDAL", "Dallas", 32.9, -97.04, "America/Chicago"],
   ["KXHIGHDEN", "Denver", 39.85, -104.66, "America/Denver"], ["KXHIGHTPHX", "Phoenix", 33.43, -112.01, "America/Phoenix"],
 ];
+// daily LOW-temperature series (same stations as the highs where Kalshi lists both); studied by mirroring the numbers (see weatherbt.js)
+export const CITIES_LOW = [
+  ["KXLOWTNYC", "New York", 40.78, -73.97, "America/New_York"], ["KXLOWTLAX", "Los Angeles", 33.94, -118.41, "America/Los_Angeles"],
+  ["KXLOWTMIA", "Miami", 25.79, -80.29, "America/New_York"], ["KXLOWTPHIL", "Philadelphia", 39.87, -75.23, "America/New_York"],
+  ["KXLOWTCHI", "Chicago", 41.79, -87.75, "America/Chicago"], ["KXLOWTAUS", "Austin", 30.18, -97.68, "America/Chicago"],
+  ["KXLOWTDEN", "Denver", 39.85, -104.66, "America/Denver"], ["KXLOWTPHX", "Phoenix", 33.43, -112.01, "America/Phoenix"],
+  ["KXLOWTATL", "Atlanta", 33.64, -84.43, "America/New_York"], ["KXLOWTMIN", "Minneapolis", 44.88, -93.22, "America/Chicago"],
+];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 const fresh = () => ({ armed: true, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: Date.now() });
