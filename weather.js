@@ -15,6 +15,7 @@ export const CITIES = [
   ["KXHIGHTDC", "Washington DC", 38.85, -77.04, "America/New_York"], ["KXHIGHTDAL", "Dallas", 32.9, -97.04, "America/Chicago"],
   ["KXHIGHDEN", "Denver", 39.85, -104.66, "America/Denver"], ["KXHIGHTPHX", "Phoenix", 33.43, -112.01, "America/Phoenix"],
 ];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 const fresh = () => ({ armed: true, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: Date.now() });
 export const loadWeather = (file = FILE()) => { try { return { ...fresh(), ...JSON.parse(fs.readFileSync(file, "utf8")) }; } catch { return fresh(); } };
@@ -76,8 +77,10 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     obsCache[k] = { t: now(), v }; return v;
   }
   async function marketsOf(c) {
-    const k = c[0]; if (mkCache[k] && now() - mkCache[k].t < 25000) return mkCache[k].v;
-    const j = await getJson(`${BASE}/markets?series_ticker=${k}&status=open&limit=200`); mkCache[k] = { t: now(), v: j.markets || [] }; return mkCache[k].v;
+    const k = c[0]; if (mkCache[k] && now() - mkCache[k].t < 50000) return mkCache[k].v;
+    let j = null, err = null; // signed read first (higher limit), plain read as backup; a 429 waits and tries again
+    for (let i = 0; i < 4 && !j; i++) { try { j = await api.get(`/markets?series_ticker=${k}&status=open&limit=200`); if (!j || !Array.isArray(j.markets)) j = null; } catch (e) { err = e; j = null; } if (!j) { try { j = await getJson(`${BASE}/markets?series_ticker=${k}&status=open&limit=200`); } catch (e2) { err = e2; j = null; } } if (!j) await sleep(1500 * (i + 1)); }
+    if (!j) throw err || new Error("markets unavailable"); mkCache[k] = { t: now(), v: j.markets || [] }; return mkCache[k].v;
   }
   const openCents = () => S.bets.filter((b) => b.status === "open").reduce((a, b) => a + b.cost, 0);
   const todayET = (ms = now()) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -151,7 +154,7 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
     if (busy) return; busy = true;
     try {
       await settleDue();
-      for (const c of CITIES) { try { await cityTick(c); } catch (e) { S.last[c[0]] = { ...(S.last[c[0]] || {}), name: c[1], note: "error: " + String(e.message || e).slice(0, 60), t: now() }; } }
+      for (const c of CITIES) { try { await cityTick(c); await sleep(Math.max(0, S.gapMs ?? 800)); } catch (e) { S.last[c[0]] = { ...(S.last[c[0]] || {}), name: c[1], note: "error: " + String(e.message || e).slice(0, 60), t: now() }; } }
       save();
       try { const L = Object.values(S.last), bad = L.filter((x) => x.note); if (!S.logT || now() - S.logT > 600000) { S.logT = now(); console.log("WEATHER-TICK " + JSON.stringify({ armed: S.armed, cities: L.length, ok: L.length - bad.length, notes: bad.map((x) => x.name + ": " + x.note).slice(0, 5), open: openCents() / 100 })); } } catch {}
     } finally { busy = false; }

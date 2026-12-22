@@ -535,7 +535,7 @@ test("Weather: bot buys the mispriced side once, within its caps, and respects o
   const hours = Array.from({ length: 24 }, (_, h) => ({ date: "2026-12-21", h, t: h === 15 ? 51 : 40 }));
   const getJson = async (u) => (u.includes("series_ticker=KXHIGHNY") ? { markets } : u.includes("open-meteo") ? { hourly: { time: hours.map((x) => `2026-12-21T${String(x.h).padStart(2, "0")}:00`), temperature_2m: hours.map((x) => x.t) } } : u.includes("weather.gov") ? { features: [{ properties: { timestamp: new Date(t0 - 3600000).toISOString(), temperature: { value: (51 - 32) * 5 / 9 } } }] } : { markets: [] });
   const state = { armed: false, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: 0 };
-  const w = wx.createWeather({ api, state, persist: () => {}, now: () => t0, getJson });
+  const w = wx.createWeather({ api, state: { ...state, gapMs: 0 }, persist: () => {}, now: () => t0, getJson });
   await w.tick(); assert.equal(orders.length, 0, "off means no orders");
   w.config({ armed: true }); await w.tick(); await w.tick();
   assert.equal(orders.length, 1, "one order per market side"); assert.equal(orders[0].side, "ask", "NO is sold on the YES leg");
