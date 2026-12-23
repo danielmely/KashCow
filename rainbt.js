@@ -5,7 +5,21 @@ import fs from "fs";
 import path from "path";
 import { feeC } from "./strategy.js";
 import { dayOfTicker, localToUtc, _io } from "./weatherbt.js";
-const { getJson, settledMarkets, candles, sleep, DIR } = _io;
+const { getJson, candles, sleep, DIR } = _io;
+const BASE = "https://external-api.kalshi.com/trade-api/v2";
+// rain markets are plain yes/no, so (unlike the temperature ones) they carry no numeric expiration value
+async function settledRain(sinceTs) {
+  const out = new Map();
+  for (const base of [`${BASE}/markets?series_ticker=${SERIES}&status=settled&limit=1000&min_close_ts=${sinceTs}`, `${BASE}/historical/markets?series_ticker=${SERIES}&limit=1000`]) {
+    let cursor = ""; for (let pg = 0; pg < 40; pg++) {
+      let j; try { j = await getJson(base + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")); } catch (e) { note("market list: " + String(e.message).slice(0, 60)); break; }
+      for (const m of j.markets || []) if ((m.result === "yes" || m.result === "no") && Date.parse(m.close_time) / 1000 >= sinceTs) out.set(m.ticker, m);
+      cursor = j.cursor || ""; if (!cursor) break; await sleep(400);
+    }
+  }
+  return [...out.values()];
+}
+const SERIES = "KXRAIN";
 export const RAIN_CITIES = [
   ["WPB", "West Palm Beach", 26.68, -80.10, "America/New_York"], ["TTN", "Trenton", 40.28, -74.82, "America/New_York"], ["TPA", "Tampa", 27.97, -82.53, "America/New_York"],
   ["STL", "St. Louis", 38.75, -90.37, "America/Chicago"], ["SGF", "Springfield", 37.24, -93.39, "America/Chicago"], ["SFO", "San Francisco", 37.62, -122.38, "America/Los_Angeles"],
@@ -21,7 +35,7 @@ export const RAIN_CITIES = [
   ["CLE", "Cleveland", 41.41, -81.85, "America/New_York"], ["CHI", "Chicago", 41.98, -87.91, "America/Chicago"], ["BOS", "Boston", 42.36, -71.01, "America/New_York"],
   ["AUS", "Austin", 30.18, -97.68, "America/Chicago"], ["ATL", "Atlanta", 33.64, -84.43, "America/New_York"], ["ABQ", "Albuquerque", 35.04, -106.61, "America/Denver"],
 ];
-const SERIES = "KXRAIN", FILE = () => path.join(DIR(), "rain.json"), RAIN_MM = 0.254; // 0.01 inch
+const FILE = () => path.join(DIR(), "rain.json"), RAIN_MM = 0.254; // 0.01 inch
 export const rainState = { running: false, city: "", done: 0, total: 0, log: [] };
 const note = (m) => { try { console.log("RAINDL " + m); } catch {} rainState.log.unshift(m); rainState.log.length = Math.min(rainState.log.length, 60); };
 export const loadRain = () => { try { return JSON.parse(fs.readFileSync(FILE(), "utf8")); } catch { return { days: {} }; } }; // days[city][date] = { won, fc:[24], ob:[24], c:[[ts,bid,ask]] }
@@ -38,7 +52,7 @@ export async function rainDownload(days = 60) {
   (async () => {
     try {
       const sinceTs = Math.floor(Date.now() / 1000) - days * 86400, from = new Date(Date.now() - (days + 1) * 86400000).toISOString().slice(0, 10), to = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-      const H = loadRain(), ms = await settledMarkets(SERIES, sinceTs), byCity = new Map();
+      const H = loadRain(), ms = await settledRain(sinceTs), byCity = new Map();
       for (const m of ms) { const code = m.ticker.split("-").pop(), d = dayOfTicker(m.ticker); if (d && m.result) (byCity.get(code) || byCity.set(code, []).get(code)).push({ m, d }); }
       note(`${ms.length} settled rain markets, ${byCity.size} cities`);
       for (const c of RAIN_CITIES) {
