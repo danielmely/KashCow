@@ -75,7 +75,7 @@ export async function download(days = 60, cities = CITIES, low = false) {
           const ms = await settledMarkets(c[0], sinceTs), byDay = new Map(); for (const m of ms) { const d = dayOfTicker(m.ticker); if (d) (byDay.get(d) || byDay.set(d, []).get(d)).push(m); }
           let tp = null; try { tp = await temps(c, from, to, low); } catch (e) { note(`${c[1]}: temperatures failed (${String(e.message).slice(0, 50)})`); }
           const need = [...byDay.keys()].filter((d) => !H.days[d] && tp && tp[d] && tp[d].obs.some((x) => x != null) && tp[d].fc.some((x) => x != null)).sort();
-          let n = 0, k = 0; dlState.part = need.length ? 0.1 : 1; setPct(); // settled list and temperatures are the first tenth of a city
+          let n = 0, k = 0, drop = 0, why = ""; note(`${c[1]}: ${ms.length} settled markets on ${byDay.size} days, temperatures for ${tp ? Object.keys(tp).length : 0} days, ${need.length} days to fetch`); dlState.part = need.length ? 0.1 : 1; setPct(); // settled list and temperatures are the first tenth of a city
           for (const d of need) {
             const list = byDay.get(d), high = (low ? -1 : 1) * Number(list[0].expiration_value); if (!Number.isFinite(high)) continue;
             const near = list.filter((m) => { const b = mir(bracketOf(m), low); return b && b[1] >= high - 8 && b[0] <= high + 8; }), mk = [];
@@ -83,8 +83,9 @@ export async function download(days = 60, cities = CITIES, low = false) {
             for (const m of near) { const cd = await candles(c[0], m, hist); await sleep(350); if (cd.length) { const b = mir(bracketOf(m), low); mk.push({ t: m.ticker, lo: b[0] === -Infinity ? -999 : b[0], hi: b[1] === Infinity ? 999 : b[1], won: m.result === "yes" ? 1 : 0, c: cd }); } }
             k++; dlState.part = 0.1 + 0.9 * (k / need.length); setPct();
             if (mk.length >= 3) { H.days[d] = { high, obs: tp[d].obs, fc: tp[d].fc, m: mk }; n++; if (n % 5 === 0) saveHist(H); }
+            else { drop++; if (!why) why = `${d}: ${near.length} near markets, ${mk.length} with prices, hist=${hist}`; }
           }
-          saveHist(H); note(`${c[1]}: ${n} new days (${Object.keys(H.days).length} total)`);
+          saveHist(H); note(`${c[1]}: ${n} new days (${Object.keys(H.days).length} total)${drop ? `, ${drop} days dropped, first: ${why}` : ""}`);
         } catch (e) { note(`${c[1]}: ${String(e.message).slice(0, 80)}`); }
         dlState.done++; dlState.part = 0; setPct();
       }
