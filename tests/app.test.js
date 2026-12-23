@@ -659,3 +659,11 @@ test("Weather profit: today's settled bets feed the menu's daily total, and the 
   assert.equal(w.pnlToday(), 1.5); assert.equal(w.settledRows().length, 2);
   w.setDayStop(true); await w.tick(); assert.equal(posted, 0); assert.equal(w.state.dayStopDay, "2026-12-22"); w.setDayStop(false); assert.equal(w.state.dayStopDay, null);
 });
+
+test("reading-vs-settled check measures the gap per city", async () => {
+  const { wxCompare, stats } = await import("../wxcmp.js"); const logs = [];
+  const s = stats([0, 0, -1, 1, -2]); assert.equal(s.n, 5); assert.equal(s.exact, 40); assert.equal(s.within1, 80); assert.equal(s.mean, -0.4);
+  const H = { days: { "2026-12-20": { high: 60, obs: Array.from({ length: 24 }, (_, i) => 50 + i / 3) } } };
+  const r = await wxCompare({ cities: [["KXHIGHMIA", "Miami", 25, -80, "America/New_York"]], getJson: async (u) => (u.includes("/markets") ? { markets: [{ rules_primary: "x (CLIMIA) y" }] } : { features: [] }), load: () => H, log: (m) => logs.push(m), sleep: async () => {}, nowMs: Date.UTC(2026, 11, 23) });
+  assert.equal(r.openMeteo.n, 1); assert.ok(logs.some((l) => l.startsWith("WXCMP-ALL")));
+});

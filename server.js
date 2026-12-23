@@ -1032,6 +1032,7 @@ app.get("/api/weather", users.requireOwner, (req, res) => { const w = wxGet(); r
 import * as wbt from "./weatherbt.js";
 import { CITIES_LOW } from "./weather.js";
 import * as rbt from "./rainbt.js";
+import { wxCompare } from "./wxcmp.js";
 import { profitStopSim } from "./pstop.js";
 const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && req.body.kind) || "") === "low" ? { low: true, list: CITIES_LOW, tag: "-low" } : { low: false, list: undefined, tag: "" });
 { const flag = path.join(process.env.DATA_DIR || "./data", "wxsweep-v2.done"); const t = setTimeout(async () => { // one-time: full weather settings search on the downloaded history; logs the winners and saves them for the Weather screen. Places no orders.
@@ -1055,6 +1056,8 @@ const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && re
     console.log("RAINSWEEP-1 " + JSON.stringify({ tried: r.tested, of: r.of, positiveBothHalves: r.positiveBothHalves, avgPnl: r.avgPnl, current: { days: r.base.days, bets: r.base.bets, winRate: r.base.winRate, pnl: r.base.pnl, older: r.base.older, newer: r.base.newer } }));
     r.top.forEach((x, i) => console.log("RAINSWEEP-TOP-" + (i + 1) + " " + JSON.stringify({ p: x.params, bets: x.bets, winRate: x.winRate, pnl: x.pnl, roi: x.roi, older: x.older, newer: x.newer }))); if (r.top[0]) console.log("RAINSWEEP-CITY " + JSON.stringify(r.top[0].city)); console.log("RAINSWEEP-DONE");
   } catch (e) { console.log("RAINSWEEP failed " + e.message); } }, 240000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "wxcmp-v1.done"); const t = setTimeout(async () => { // one-time, read-only: how far the readings the bot uses are from the high Kalshi settled on. Logs WXCMP lines; places no orders.
+  try { if (fs.existsSync(flag)) return; console.log("WXCMP-START"); await wxCompare(); fs.writeFileSync(flag, "1"); console.log("WXCMP-DONE"); } catch (e) { console.log("WXCMP failed " + e.message); } }, 150000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "pstop-v1.done"); const t = setTimeout(async () => { // one-time, read-only: what a daily profit stop of $5 to $50 would have done to the followed stack. Places no orders.
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; const S = liveFor(ow.uid).state, skipC = new Set(S.skipCoins || []), skipH = new Set(S.skipHours || []), per = Math.max(1, S.perBetCap || 2), DAY = 86400, now = Date.now() / 1000, cache = {}, all = new Map();
     const settle = (id) => { const sv = saved.find((m) => m.id === id), pr = botmod.PRESETS[id]; return { cfg: pr ? pr.cfg : sv ? sv.tester : (bots[id] || { state: {} }).state.cfg, coin: assetFor(id) }; };
