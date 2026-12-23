@@ -1028,6 +1028,18 @@ function wxGet() {
   return wxBot;
 }
 { const t = setTimeout(() => { try { const w = wxGet(); if (w) w.start(); } catch (e) { console.log("WEATHER start failed " + e.message); } }, 20000); if (t.unref) t.unref(); }
+import { createRainBot } from "./rainbot.js";
+let rainBot = null;
+function rainGet() {
+  if (rainBot) return rainBot;
+  const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return null;
+  const keyOf = () => { const k = users.getKalshiKey(ow.uid); if (!k) throw new Error("No Kalshi key connected."); return { id: k.id, pem: k.pem }; };
+  rainBot = createRainBot({ api: { get: (p) => noted(kalshiReadWith(keyOf(), p)), post: (p, b) => noted(kalshiSend("POST", p, b, keyOf())) }, tell: (kind, text) => { try { feed.add(ow.uid, kind, text); } catch {} try { tg.send(ow.uid, kind, text); } catch {} } });
+  return rainBot;
+}
+{ const t = setTimeout(() => { try { const r = rainGet(); if (r) r.start(); } catch (e) { console.log("RAINBOT start failed " + e.message); } }, 45000); if (t.unref) t.unref(); }
+app.get("/api/rainbot", users.requireOwner, (req, res) => { const r = rainGet(); res.json(r ? r.view() : { error: "No admin account." }); });
+app.post("/api/rainbot/config", users.requireOwner, express.json(), (req, res) => { const r = rainGet(); res.json(r ? r.config(req.body || {}) : { error: "No admin account." }); });
 app.get("/api/weather", users.requireOwner, (req, res) => { const w = wxGet(); res.json(w ? w.view(req.query.bot) : { error: "No admin account." }); });
 import * as wbt from "./weatherbt.js";
 import { CITIES_LOW } from "./weather.js";
@@ -1594,7 +1606,7 @@ let dayStop = null; const dsLoad = () => { if (!dayStop) { try { dayStop = JSON.
 const dsSave = () => { try { fs.writeFileSync(DAYSTOP_FILE(), JSON.stringify(dsLoad())); } catch {} };
 const dsHitToday = () => { const d = dsLoad(); return !!((d.target > 0 || d.loss > 0) && d.hit && d.hit.day === etDay()); };
 const dsOwner = () => { const o = users.userList().find((u) => users.isOwner(u.uid)); return o ? o.uid : null; };
-async function dsToday() { let stack = 0, weather = 0; const ow = dsOwner(); if (ow) { try { const p = await liveFor(ow).pnl(40000); if (p && Number.isFinite(p.day)) stack = p.day; } catch {} try { const w = wxGet(); if (w) weather = w.pnlToday(); } catch {} } const combo = cbLiveToday().pnl; return { stack: Math.round(stack * 100) / 100, combo, weather, combined: Math.round((stack + combo + weather) * 100) / 100 }; }
+async function dsToday() { let stack = 0, weather = 0; const ow = dsOwner(); if (ow) { try { const p = await liveFor(ow).pnl(40000); if (p && Number.isFinite(p.day)) stack = p.day; } catch {} try { const w = wxGet(); if (w) weather = w.pnlToday(); } catch {} try { const r = rainGet(); if (r) weather += r.pnlToday(); } catch {} } const combo = cbLiveToday().pnl; return { stack: Math.round(stack * 100) / 100, combo, weather, combined: Math.round((stack + combo + weather) * 100) / 100 }; }
 const wxStop = (on) => { try { const w = wxGet(); if (w) w.setDayStop(on); } catch {} };
 let dsBusy = false;
 async function dsCheck() {
@@ -2630,7 +2642,7 @@ app.get("/api/me/balance", users.requireUser, wrap(async (req, res) => { // live
     if (rows.length) { const cp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(cp)) p[k] = Math.round(((Number(p[k]) || 0) + cp[k]) * 100) / 100; }
   } catch (e) { /* keep the stack-bot figure */ }
   try { // admin only: settled weather bets count in the menu's profit too
-    if (users.isOwner(req.uid)) { const w = wxGet(), rows = w ? w.settledRows() : []; if (rows.length) { const wp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(wp)) p[k] = Math.round(((Number(p[k]) || 0) + wp[k]) * 100) / 100; } }
+    if (users.isOwner(req.uid)) { const w = wxGet(), rb = rainGet(), rows = [...(w ? w.settledRows() : []), ...(rb ? rb.settledRows() : [])]; if (rows.length) { const wp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(wp)) p[k] = Math.round(((Number(p[k]) || 0) + wp[k]) * 100) / 100; } }
   } catch (e) { /* keep the figure without weather */ }
   res.json({ since, connected: true, owner: users.isOwner(req.uid), live: !!v.armed, inTrade: !!v.armed && Number(v.openCost) > 0, paper: paperRunning(req.uid), botId: v.botId || null, botIds: v.botIds || [], armed: !!v.armed, balance: v.balance, stale: !!v.stale, error: v.error || null, pnl: p, fills: (v.orders || []).filter((o) => o.filled > 0).slice(0, 10).map((o) => ({ t: o.t, ticker: o.ticker, side: o.side, filled: o.filled, bot: o.bot })) });
 }));
