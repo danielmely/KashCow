@@ -101,12 +101,13 @@ export function rainSimulate(H, P0 = {}) {
   const r2 = (x) => Math.round(x * 100) / 100;
   return { params: P, days: dates.length, bets, wins, winRate: bets ? r2(wins / bets) : null, pnl: r2(pnl), roi: cost ? r2((pnl / cost) * 100) : null, older: { n: old.n, pnl: r2(old.pnl) }, newer: { n: nw.n, pnl: r2(nw.pnl) }, city: Object.fromEntries(Object.entries(city).map(([k, v]) => [k, { ...v, pnl: r2(v.pnl) }])) };
 }
-export async function rainSweep(H, minBets = 25) {
-  const rows = []; let k = 0;
-  for (const hour of [0, 6, 8, 10, 12, 14, 16, 18]) for (const edge of [3, 5, 8, 12, 16]) for (const minWin of [0.5, 0.6, 0.7, 0.8]) {
-    const r = rainSimulate(H, { hour, edge, minWin }); if (r.bets >= minBets) rows.push(r); if (++k % 10 === 0) await new Promise((res) => setImmediate(res));
+export const RAIN_GRID = { hour: [0, 4, 6, 8, 10, 12, 14, 16, 18], edge: [3, 5, 8, 12, 16, 20], minWin: [0.5, 0.6, 0.7, 0.8, 0.9], maxPer: [3, 6, 10] };
+export async function rainSweep(H, minBets = 25, onProgress = () => {}, grid = RAIN_GRID) {
+  const rows = []; let k = 0; const total = grid.hour.length * grid.edge.length * grid.minWin.length * grid.maxPer.length;
+  for (const hour of grid.hour) for (const edge of grid.edge) for (const minWin of grid.minWin) for (const maxPer of grid.maxPer) {
+    const r = rainSimulate(H, { hour, edge, minWin, maxPer }); if (r.bets >= minBets) rows.push(r); if (++k % 8 === 0) { onProgress(Math.round((100 * k) / total)); await new Promise((res) => setImmediate(res)); }
   }
   const sc = (r) => Math.min(r.older.pnl, r.newer.pnl), good = rows.filter((r) => r.older.pnl > 0 && r.newer.pnl > 0); rows.sort((a, b) => sc(b) - sc(a));
   const r2 = (x) => Math.round(x * 100) / 100;
-  return { tested: rows.length, of: k, positiveBothHalves: good.length, avgPnl: rows.length ? r2(rows.reduce((a, r) => a + r.pnl, 0) / rows.length) : null, top: rows.slice(0, 8), base: rainSimulate(H, {}) };
+  return { tested: rows.length, of: k, positiveBothHalves: good.length, avgPnl: rows.length ? r2(rows.reduce((a, r) => a + r.pnl, 0) / rows.length) : null, top: rows.slice(0, 8), base: rainSimulate(H, {}), at: Date.now() };
 }

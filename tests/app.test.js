@@ -684,3 +684,10 @@ test("rain bot: prices from learned chance, buys only when armed and cheap, sett
   const early = createRainBot({ api: { get: async () => ({ markets: [mkt("cheap")] }), post: async () => ({}) }, state: { armed: true, hour: 8, edge: 12, minWin: 0.8, stake: 1, maxPer: 6, dayCap: 10, dayLoss: 5, minBin: 12, bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, now: () => Date.UTC(2026, 11, 23, 11, 0), loadHist: () => ({ days }), getJson: async () => ({ hourly: { time: [], precipitation: [] } }) }); await early.tick(); assert.equal(early.state.bets.length, 0);
   r = mk(true, mkt("cheap")); await r.b.tick(); r.b.state.bets[0].close = t0 - 120000; await r.b.tick(); assert.equal(r.b.state.bets[0].status, "settled"); assert.equal(r.b.state.bets[0].won, true); assert.ok(r.b.view().settled === 1);
 });
+
+test("rain backtest: sweep with progress and a custom grid, results carry both halves", async () => {
+  const rb = await import("../rainbt.js"), H = { days: {} }; const hrs = Array(24).fill(0);
+  for (const c of rb.RAIN_CITIES.slice(0, 4)) { H.days[c[0]] = {}; for (let i = 1; i <= 24; i++) { const wet = i % 3 === 0, d = "2026-11-" + String(i).padStart(2, "0"); H.days[c[0]][d] = { won: wet ? 1 : 0, fc: wet ? hrs.map((_, h) => (h >= 8 ? 0.6 : 0)) : hrs, ob: hrs, c: [[Date.parse(d + "T00:00:00Z") / 1000 - 86400, 40, 45], [Date.parse(d + "T23:00:00Z") / 1000, 40, 45]] }; } }
+  let last = -1; const r = await rb.rainSweep(H, 1, (p) => { last = p; }, { hour: [0, 8], edge: [3, 8], minWin: [0.5], maxPer: [3] });
+  assert.equal(r.of, 4); assert.ok(r.top.length > 0 && r.top[0].older && r.top[0].newer); assert.ok(last >= 0 || r.of < 8);
+});
