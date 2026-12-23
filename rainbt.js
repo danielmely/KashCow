@@ -78,13 +78,13 @@ const binOf = (rem) => (rem < 0.05 ? 0 : rem < 0.3 ? 1 : rem < 1 ? 2 : rem < 3 ?
 export const RAIN_DEFAULTS = { hour: 8, edge: 8, minWin: 0.55, stake: 3, slip: 1, maxPer: 10, dayCap: 30, minBin: 12 };
 // replay: at local hour P.hour buy a side at its real ask when the learned chance beats the price plus fee. The chance for a day comes from the OTHER half of the days.
 export function rainSimulate(H, P0 = {}) {
-  const P = { ...RAIN_DEFAULTS, ...P0 }, rows = [];
+  const P = { ...RAIN_DEFAULTS, ...P0 }, rows = [], pick = Array.isArray(P.cities) ? new Set(P.cities) : null, BET = pick ? RAIN_CITIES.filter((c) => pick.has(c[0])) : RAIN_CITIES; // the chance is learned from every city; only the picked cities are bet
   const dates = [...new Set(Object.values(H.days).flatMap((d) => Object.keys(d)))].sort(), mid = dates[Math.floor(dates.length / 2)] || "";
   const feat = (c, d, D) => { const pre = sum(D.ob, 0, P.hour), rem = sum(D.fc, P.hour, 24); return { rained: pre >= RAIN_MM, bin: binOf(rem) }; };
   const cal = [{}, {}]; // cal[0]: learned from older days (used on newer days), cal[1]: learned from newer days (used on older days)
   for (const c of RAIN_CITIES) for (const [d, D] of Object.entries(H.days[c[0]] || {})) { const f = feat(c, d, D); if (f.rained) continue; const t = cal[d < mid ? 0 : 1], k = f.bin, x = (t[k] ||= { n: 0, w: 0 }); x.n++; x.w += D.won; }
   let bets = 0, wins = 0, pnl = 0, cost = 0; const old = { n: 0, pnl: 0 }, nw = { n: 0, pnl: 0 }, city = {}, byDay = {};
-  for (const c of RAIN_CITIES) for (const [d, D] of Object.entries(H.days[c[0]] || {})) {
+  for (const c of BET) for (const [d, D] of Object.entries(H.days[c[0]] || {})) {
     const f = feat(c, d, D), ts = localToUtc(...d.split("-").map(Number).map((v, i) => (i === 1 ? v : v)), P.hour, c[4]) / 1000; let cdl = null; for (const k of D.c) { if (k[0] <= ts) cdl = k; else break; } if (!cdl) continue;
     let p; if (f.rained) p = 0.99; else { const x = cal[d < mid ? 1 : 0][f.bin]; if (!x || x.n < P.minBin) continue; p = (x.w + 0.5) / (x.n + 1); }
     const ya = cdl[2], yb = cdl[1], na = 100 - yb; if (ya == null || yb == null || ya < 1 || ya > 99 || na < 1 || na > 99) continue;
@@ -102,12 +102,12 @@ export function rainSimulate(H, P0 = {}) {
   return { params: P, days: dates.length, bets, wins, winRate: bets ? r2(wins / bets) : null, pnl: r2(pnl), roi: cost ? r2((pnl / cost) * 100) : null, older: { n: old.n, pnl: r2(old.pnl) }, newer: { n: nw.n, pnl: r2(nw.pnl) }, city: Object.fromEntries(Object.entries(city).map(([k, v]) => [k, { ...v, pnl: r2(v.pnl) }])) };
 }
 export const RAIN_GRID = { hour: [0, 4, 6, 8, 10, 12, 14, 16, 18], edge: [3, 5, 8, 12, 16, 20], minWin: [0.5, 0.6, 0.7, 0.8, 0.9], maxPer: [3, 6, 10] };
-export async function rainSweep(H, minBets = 25, onProgress = () => {}, grid = RAIN_GRID) {
+export async function rainSweep(H, minBets = 25, onProgress = () => {}, grid = RAIN_GRID, cities = null) {
   const rows = []; let k = 0; const total = grid.hour.length * grid.edge.length * grid.minWin.length * grid.maxPer.length;
   for (const hour of grid.hour) for (const edge of grid.edge) for (const minWin of grid.minWin) for (const maxPer of grid.maxPer) {
-    const r = rainSimulate(H, { hour, edge, minWin, maxPer }); if (r.bets >= minBets) rows.push(r); if (++k % 8 === 0) { onProgress(Math.round((100 * k) / total)); await new Promise((res) => setImmediate(res)); }
+    const r = rainSimulate(H, { hour, edge, minWin, maxPer, cities }); if (r.bets >= minBets) rows.push(r); if (++k % 8 === 0) { onProgress(Math.round((100 * k) / total)); await new Promise((res) => setImmediate(res)); }
   }
   const sc = (r) => Math.min(r.older.pnl, r.newer.pnl), good = rows.filter((r) => r.older.pnl > 0 && r.newer.pnl > 0); rows.sort((a, b) => sc(b) - sc(a));
   const r2 = (x) => Math.round(x * 100) / 100;
-  return { tested: rows.length, of: k, positiveBothHalves: good.length, avgPnl: rows.length ? r2(rows.reduce((a, r) => a + r.pnl, 0) / rows.length) : null, top: rows.slice(0, 8), base: rainSimulate(H, {}), at: Date.now() };
+  return { tested: rows.length, of: k, positiveBothHalves: good.length, avgPnl: rows.length ? r2(rows.reduce((a, r) => a + r.pnl, 0) / rows.length) : null, top: rows.slice(0, 8), base: rainSimulate(H, { cities }), at: Date.now(), cities };
 }

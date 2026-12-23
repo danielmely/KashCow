@@ -691,3 +691,10 @@ test("rain backtest: sweep with progress and a custom grid, results carry both h
   let last = -1; const r = await rb.rainSweep(H, 1, (p) => { last = p; }, { hour: [0, 8], edge: [3, 8], minWin: [0.5], maxPer: [3] });
   assert.equal(r.of, 4); assert.ok(r.top.length > 0 && r.top[0].older && r.top[0].newer); assert.ok(last >= 0 || r.of < 8);
 });
+
+test("rain backtest: picking cities limits the bets but not the learning", async () => {
+  const rb = await import("../rainbt.js"), H = { days: {} }, hrs = Array(24).fill(0);
+  for (const c of rb.RAIN_CITIES.slice(0, 3)) { H.days[c[0]] = {}; for (let i = 1; i <= 24; i++) { const wet = i % 3 === 0, d = "2026-11-" + String(i).padStart(2, "0"); H.days[c[0]][d] = { won: wet ? 1 : 0, fc: wet ? hrs.map((_, h) => (h >= 8 ? 0.6 : 0)) : hrs, ob: hrs, c: [[Date.parse(d + "T00:00:00Z") / 1000 - 86400, 40, 45], [Date.parse(d + "T23:00:00Z") / 1000, 40, 45]] }; } }
+  const all = rb.rainSimulate(H, { hour: 8, edge: 3, minWin: 0.5, minBin: 1 }), one = rb.rainSimulate(H, { hour: 8, edge: 3, minWin: 0.5, minBin: 1, cities: [rb.RAIN_CITIES[0][0]] }), none = rb.rainSimulate(H, { hour: 8, edge: 3, minWin: 0.5, minBin: 1, cities: [] });
+  assert.ok(all.bets > one.bets && one.bets > 0); assert.equal(none.bets, 0); assert.ok(Object.keys(one.city).length === 1);
+});
