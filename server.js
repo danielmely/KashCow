@@ -1031,6 +1031,7 @@ function wxGet() {
 app.get("/api/weather", users.requireOwner, (req, res) => { const w = wxGet(); res.json(w ? w.view(req.query.bot) : { error: "No admin account." }); });
 import * as wbt from "./weatherbt.js";
 import { CITIES_LOW } from "./weather.js";
+import * as rbt from "./rainbt.js";
 const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && req.body.kind) || "") === "low" ? { low: true, list: CITIES_LOW, tag: "-low" } : { low: false, list: undefined, tag: "" });
 { const flag = path.join(process.env.DATA_DIR || "./data", "wxsweep-v2.done"); const t = setTimeout(async () => { // one-time: full weather settings search on the downloaded history; logs the winners and saves them for the Weather screen. Places no orders.
   try { if (fs.existsSync(flag)) return; const info = wbt.histInfo(); console.log("WXSWEEP-0 " + JSON.stringify({ cityDays: info.total, cities: Object.values(info.cities).map((c) => c.name + ":" + c.days + (c.from ? " " + c.from + ".." + c.to : "")) })); if (!info.total) return; fs.writeFileSync(flag, "1"); wxSweeping = true; let r; try { r = await wbt.sweepFull(wbt.loadAll()); } finally { wxSweeping = false; }
@@ -1045,6 +1046,14 @@ const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && re
     console.log("LOWSWEEP-1 " + JSON.stringify({ tried: r.tested, of: r.grid, positiveBothHalves: r.positiveBothHalves, avgPnl: r.avgPnl, byHourAvg: r.byHour, current: { bets: r.base.bets, winRate: r.base.winRate, pnl: r.base.pnl, older: r.base.older, newer: r.base.newer } }));
     r.top.forEach((x, i) => console.log("LOWSWEEP-TOP-" + (i + 1) + " " + JSON.stringify({ p: x.params, bets: x.bets, winRate: x.winRate, pnl: x.pnl, roi: x.roi, older: x.older, newer: x.newer }))); console.log("LOWSWEEP-CITY " + JSON.stringify(r.top[0] ? r.top[0].city : {})); console.log("LOWSWEEP-DONE");
   } catch (e) { wxSweeping = false; console.log("LOWSWEEP failed " + e.message); } }, 120000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "wxrain-v1.done"); const t = setTimeout(async () => { // one-time rain study: download settled rain markets with prices and rain data, then search settings out of sample. Logs RAINDL / RAINSWEEP lines; places no orders.
+  try { if (fs.existsSync(flag)) return; while (wbt.dlState.running) await new Promise((r) => setTimeout(r, 5000));
+    console.log("RAINSWEEP-START"); rbt.rainDownload(60); await new Promise((r) => setTimeout(r, 3000)); while (rbt.rainState.running) await new Promise((r) => setTimeout(r, 5000));
+    const info = rbt.rainInfo(); console.log("RAINSWEEP-0 " + JSON.stringify({ cityDays: info.total, cities: Object.values(info.cities).filter((c) => c.days).map((c) => c.name + ":" + c.days) })); if (!info.total) return; fs.writeFileSync(flag, "1");
+    const r = await rbt.rainSweep(rbt.loadRain());
+    console.log("RAINSWEEP-1 " + JSON.stringify({ tried: r.tested, of: r.of, positiveBothHalves: r.positiveBothHalves, avgPnl: r.avgPnl, current: { days: r.base.days, bets: r.base.bets, winRate: r.base.winRate, pnl: r.base.pnl, older: r.base.older, newer: r.base.newer } }));
+    r.top.forEach((x, i) => console.log("RAINSWEEP-TOP-" + (i + 1) + " " + JSON.stringify({ p: x.params, bets: x.bets, winRate: x.winRate, pnl: x.pnl, roi: x.roi, older: x.older, newer: x.newer }))); if (r.top[0]) console.log("RAINSWEEP-CITY " + JSON.stringify(r.top[0].city)); console.log("RAINSWEEP-DONE");
+  } catch (e) { console.log("RAINSWEEP failed " + e.message); } }, 240000); if (t.unref) t.unref(); }
 app.get("/api/weather/bt", users.requireOwner, (req, res) => { const k = wxKind(req); res.json({ info: wbt.histInfo(k.list), dl: wbt.dlState, defaults: wbt.DEFAULTS, best: wbt.loadBest(k.tag), kind: k.low ? "low" : "high" }); });
 app.post("/api/weather/bt/download", users.requireOwner, (req, res) => { const k = wxKind(req); wbt.download(Math.min(120, Math.max(7, Number((req.body || {}).days) || 45)), k.list, k.low); res.json({ info: wbt.histInfo(k.list), dl: wbt.dlState }); });
 app.post("/api/weather/bt/run", users.requireOwner, (req, res) => { try { const k = wxKind(req), d = wbt.loadAll(k.list); if (!wbt.histInfo(k.list).total) return res.json({ error: "Download the history first." }); res.json({ result: wbt.simulate(d, (req.body || {}).params || {}, null, k.list) }); } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });

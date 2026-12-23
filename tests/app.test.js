@@ -621,6 +621,17 @@ test("Weather: up to five separate bots, each with its own settings, bets and li
   assert.equal(w.config({ bot: 3, name: "Bold <b>" }).name, "Bold b");
 });
 
+test("Rain study: chances are learned from the other half of the days and a priced-in edge is not invented", async () => {
+  const rb = await import("../rainbt.js"), H = { days: { NYC: {} } };
+  for (let k = 0; k < 40; k++) { const d = new Date(Date.UTC(2026, 9, 1 + k)).toISOString().slice(0, 10), wet = k % 2 === 0, [y, m, dd] = d.split("-").map(Number); const ts = (h) => Math.floor(Date.UTC(y, m - 1, dd, h + 5) / 1000);
+    H.days.NYC[d] = { won: wet ? 1 : 0, fc: Array.from({ length: 24 }, (_, h) => (wet && h >= 10 ? 0.5 : 0)), ob: Array(24).fill(0), c: [[ts(0), 40, 42], [ts(7), 40, 42], [ts(20), 40, 42]] }; }
+  const cheap = rb.rainSimulate(H, { hour: 8, edge: 5, minWin: 0.5, minBin: 5 });
+  assert.ok(cheap.bets >= 20 && cheap.pnl > 0 && cheap.older.pnl > 0 && cheap.newer.pnl > 0, "a forecast that separates wet from dry days beats a flat 42¢ price in both halves");
+  for (const d of Object.values(H.days.NYC)) d.c = [[0, 49, 51], [4e9, 49, 51]];
+  const fair = rb.rainSimulate(H, { hour: 8, edge: 30, minWin: 0.5, minBin: 5 }); assert.equal(fair.bets, 0, "no bets when the edge needed is bigger than what exists");
+  assert.equal(rb.rainInfo().cities.NYC.name, "New York"); assert.equal(rb.RAIN_CITIES.length, 39);
+});
+
 test("Weather setup: only switched-on cities are traded, and the city list is validated", async () => {
   const wx2 = await import("../weather.js"), seen = [];
   const w = wx2.createWeather({ api: { get: async () => ({ markets: [] }), post: async () => ({}) }, state: { armed: false, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, getJson: async (u) => { seen.push(u); return { markets: [], hourly: { time: [], temperature_2m: [] }, features: [] }; } });

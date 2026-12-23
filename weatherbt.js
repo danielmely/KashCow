@@ -155,3 +155,6 @@ export async function sweepFull(data, minBets = 25, grid = FULL, onProgress = ()
   try { fs.mkdirSync(DIR(), { recursive: true }); fs.writeFileSync(bestFile(tag), JSON.stringify(out)); } catch {}
   return out;
 }
+
+// shared by the rain study (rainbt.js)
+export const _io = { getJson, settledMarkets, candles, sleep, DIR, saveHist };
