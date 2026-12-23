@@ -632,6 +632,17 @@ test("Rain study: chances are learned from the other half of the days and a pric
   assert.equal(rb.rainInfo().cities.NYC.name, "New York"); assert.equal(rb.RAIN_CITIES.length, 39);
 });
 
+test("Profit stop study: skips bets placed after the day's settled profit reached the stop, and never invents trades", async () => {
+  const { profitStopSim } = await import("../pstop.js"), D = 86400, H = 3600;
+  const day = [{ enter: 0, close: 900, pnl: 6 }, { enter: 1000, close: 1900, pnl: -5 }, { enter: 2000, close: 2900, pnl: 4 }, { enter: 3000, close: 3900, pnl: -9 }];
+  const none = profitStopSim(day, 0), stop5 = profitStopSim(day, 5), big = profitStopSim(day, 50);
+  assert.equal(none.pnl, -4); assert.equal(none.trades, 4); assert.equal(big.pnl, none.pnl, "a stop that is never reached changes nothing");
+  assert.equal(stop5.trades, 1, "after +6 settled, every later bet that day is skipped"); assert.equal(stop5.pnl, 6); assert.equal(stop5.stopDays, 1);
+  const open = [{ enter: 0, close: 5000, pnl: 20 }, { enter: 100, close: 5000, pnl: -30 }], o = profitStopSim(open, 5);
+  assert.equal(o.trades, 2, "bets placed before anything has settled are all kept"); const two = [...day, { enter: D + 10, close: D + 900, pnl: 3 }];
+  assert.equal(profitStopSim(two, 5).trades, 2, "the stop resets each day"); assert.equal(profitStopSim([], 5).trades, 0);
+});
+
 test("Weather setup: only switched-on cities are traded, and the city list is validated", async () => {
   const wx2 = await import("../weather.js"), seen = [];
   const w = wx2.createWeather({ api: { get: async () => ({ markets: [] }), post: async () => ({}) }, state: { armed: false, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, getJson: async (u) => { seen.push(u); return { markets: [], hourly: { time: [], temperature_2m: [] }, features: [] }; } });
