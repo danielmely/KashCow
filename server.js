@@ -1018,29 +1018,42 @@ for (const uid of users.allUserIds()) liveFor(uid); // bring back everyone's sav
 { const flag = path.join(process.env.DATA_DIR || "./data", "stackrules-v1.done"); const t = setTimeout(() => { // one-time, admin account only: slippage allowance 5c, skip 98-99c entries, half size at 91-93c (from the decay and slippage study)
   try { if (fs.existsSync(flag)) return; const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; fs.writeFileSync(flag, "1"); liveFor(ow.uid).config({ slip: 5, skip98: true, half91: true }); console.log("STACKRULES applied: slip 5c, skip 98-99c, half size at 91-93c"); } catch (e) { console.log("STACKRULES failed " + e.message); } }, 25000); if (t.unref) t.unref(); }
 // Weather bots (admin only): real orders on Kalshi daily high-temperature markets, run with the owner's own key.
-import { createWeather } from "./weather.js";
-let wxBot = null;
-function wxGet() {
-  if (wxBot) return wxBot;
-  const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return null;
-  const keyOf = () => { const k = users.getKalshiKey(ow.uid); if (!k) throw new Error("No Kalshi key connected."); return { id: k.id, pem: k.pem }; };
-  wxBot = createWeather({ api: { get: (p) => noted(kalshiReadWith(keyOf(), p)), post: (p, b) => noted(kalshiSend("POST", p, b, keyOf())) }, tell: (kind, text) => { try { feed.add(ow.uid, kind, text); } catch {} try { tg.send(ow.uid, kind, text); } catch {} } });
-  return wxBot;
+import { createWeather, loadWeather } from "./weather.js";
+import { createRainBot, loadRainBot } from "./rainbot.js";
+// Weather and rain bots: one engine per account, each on that account's own Kalshi key (admin keeps the original files). New accounts start OFF with small stakes.
+// Public data (forecasts, station readings, open markets) is shared and cached so many accounts do not multiply the outside calls.
+const wxEng = new Map(), rainEng = new Map(), sharedJ = new Map(), sharedK = new Map(), WXUA = { "User-Agent": "KashCow/1.0 (weather)", Accept: "application/json" };
+function sharedCached(map, key, ttl, fetcher) { const c = map.get(key); if (c && Date.now() - c.t < ttl) return c.p; const p = Promise.resolve().then(fetcher); map.set(key, { t: Date.now(), p }); p.catch(() => { if (map.get(key) && map.get(key).p === p) map.delete(key); }); if (map.size > 600) for (const [k, v] of map) if (Date.now() - v.t > ttl) map.delete(k); return p; }
+const sharedJson = (url) => sharedCached(sharedJ, url, 170000, async () => { const r = await fetch(url, { headers: WXUA, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(url.split("?")[0].slice(-40) + " " + r.status); return r.json(); });
+const wxOwnerUid = () => { const ow = users.userList().find((u) => users.isOwner(u.uid)); return ow ? ow.uid : null; };
+function wxParts(uid) {
+  const own = users.isOwner(uid), keyOf = () => { const k = users.getKalshiKey(uid); if (!k) throw new Error("No Kalshi key connected."); return { id: k.id, pem: k.pem }; };
+  const readKey = () => { const o = wxOwnerUid(), k = o && users.getKalshiKey(o); return k ? { id: k.id, pem: k.pem } : keyOf(); };
+  const api = { get: (p) => noted(sharedCached(sharedK, p, 30000, () => kalshiReadWith(readKey(), p))), post: (p, b) => { if (!own && !users.isSubscribed(uid)) return Promise.reject(new Error("HTTP 403 an active subscription is needed for real weather orders")); return noted(kalshiSend("POST", p, b, keyOf())); } };
+  const tell = (kind, text) => { try { feed.add(uid, kind, text); } catch {} try { tg.send(uid, kind, text); } catch {} };
+  const file = (pre) => path.join(process.env.DATA_DIR || "./data", pre + "-" + uid + ".json"), save = (pre) => (st) => { try { fs.mkdirSync(path.dirname(file(pre)), { recursive: true }); fs.writeFileSync(file(pre), JSON.stringify(st)); } catch {} };
+  return { own, api, tell, file, save };
 }
-{ const t = setTimeout(() => { try { const w = wxGet(); if (w) w.start(); } catch (e) { console.log("WEATHER start failed " + e.message); } }, 20000); if (t.unref) t.unref(); }
-import { createRainBot } from "./rainbot.js";
-let rainBot = null;
-function rainGet() {
-  if (rainBot) return rainBot;
-  const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return null;
-  const keyOf = () => { const k = users.getKalshiKey(ow.uid); if (!k) throw new Error("No Kalshi key connected."); return { id: k.id, pem: k.pem }; };
-  rainBot = createRainBot({ api: { get: (p) => noted(kalshiReadWith(keyOf(), p)), post: (p, b) => noted(kalshiSend("POST", p, b, keyOf())) }, tell: (kind, text) => { try { feed.add(ow.uid, kind, text); } catch {} try { tg.send(ow.uid, kind, text); } catch {} } });
-  return rainBot;
+function wxFor(uid) {
+  if (!uid) return null; let w = wxEng.get(uid); if (w) return w;
+  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson };
+  if (!P.own) { const st = loadWeather(P.file("weather")); if (!fs.existsSync(P.file("weather"))) Object.assign(st, { armed: false, stake: 1, cityDay: 3, maxOpen: 10, dayLoss: 5 }); opts.state = st; opts.persist = P.save("weather"); }
+  w = createWeather(opts); wxEng.set(uid, w); return w;
 }
-{ const t = setTimeout(() => { try { const r = rainGet(); if (r) r.start(); } catch (e) { console.log("RAINBOT start failed " + e.message); } }, 45000); if (t.unref) t.unref(); }
-app.get("/api/rainbot", users.requireOwner, (req, res) => { const r = rainGet(); res.json(r ? r.view() : { error: "No admin account." }); });
-app.post("/api/rainbot/config", users.requireOwner, express.json(), (req, res) => { const r = rainGet(); res.json(r ? r.config(req.body || {}) : { error: "No admin account." }); });
-app.get("/api/weather", users.requireOwner, (req, res) => { const w = wxGet(); res.json(w ? w.view(req.query.bot) : { error: "No admin account." }); });
+function rainFor(uid) {
+  if (!uid) return null; let r = rainEng.get(uid); if (r) return r;
+  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson };
+  if (!P.own) { opts.state = loadRainBot(P.file("rainbot")); opts.persist = P.save("rainbot"); }
+  r = createRainBot(opts); rainEng.set(uid, r); return r;
+}
+const wxStarted = new Set();
+function wxEnsure(uid) { if (!uid || wxStarted.has(uid)) return; wxStarted.add(uid); try { wxFor(uid).start(); } catch (e) { console.log("WEATHER start failed " + e.message); } try { rainFor(uid).start(); } catch (e) { console.log("RAINBOT start failed " + e.message); } }
+const wxGet = () => wxFor(wxOwnerUid()), rainGet = () => rainFor(wxOwnerUid());
+{ const t = setTimeout(() => { try { const o = wxOwnerUid(); if (o) wxEnsure(o); let i = 0; for (const uid of users.allUserIds()) if (uid !== o && users.getKalshiKey(uid)) setTimeout(() => wxEnsure(uid), 20000 + 4000 * ++i).unref?.(); } catch (e) { console.log("WEATHER start failed " + e.message); } }, 20000); if (t.unref) t.unref(); }
+const wxNeedKey = (uid) => !users.getKalshiKey(uid), wxArmCheck = (uid, c) => (c && c.armed === true ? (wxNeedKey(uid) ? "Connect your Kalshi key first." : !users.isOwner(uid) && !users.isSubscribed(uid) ? "Real weather orders need an active subscription." : null) : null);
+app.get("/api/rainbot", users.requireUser, (req, res) => { wxEnsure(req.uid); res.json({ ...rainFor(req.uid).view(), needKey: wxNeedKey(req.uid) }); });
+app.post("/api/rainbot/config", users.requireUser, express.json(), (req, res) => { const e = wxArmCheck(req.uid, req.body); if (e) return res.json({ error: e }); wxEnsure(req.uid); res.json(rainFor(req.uid).config(req.body || {})); });
+app.get("/api/weather", users.requireUser, (req, res) => { wxEnsure(req.uid); res.json({ ...wxFor(req.uid).view(req.query.bot), needKey: wxNeedKey(req.uid) }); });
 import * as wbt from "./weatherbt.js";
 import { CITIES_LOW } from "./weather.js";
 import * as rbt from "./rainbt.js";
@@ -1083,16 +1096,16 @@ const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && re
   } catch (e) { console.log("PSTOP failed " + e.message); } }, 150000); if (t.unref) t.unref(); }
 const rainBestFile = () => path.join(process.env.DATA_DIR || "./data", "weatherhist", "best-rain.json"), rainSw = { running: false, pct: 0, error: null };
 const loadRainBest = () => { try { return JSON.parse(fs.readFileSync(rainBestFile(), "utf8")); } catch { return null; } };
-app.get("/api/rain/bt", users.requireOwner, (req, res) => res.json({ info: rbt.rainInfo(), dl: rbt.rainState, sw: rainSw, defaults: rbt.RAIN_DEFAULTS, best: loadRainBest() }));
+app.get("/api/rain/bt", users.requireUser, (req, res) => res.json({ info: rbt.rainInfo(), dl: rbt.rainState, sw: rainSw, defaults: rbt.RAIN_DEFAULTS, best: loadRainBest() }));
 app.post("/api/rain/bt/download", users.requireOwner, (req, res) => { rbt.rainDownload(60); res.json({ info: rbt.rainInfo(), dl: rbt.rainState }); });
-app.post("/api/rain/bt/run", users.requireOwner, express.json(), (req, res) => { try { if (!rbt.rainInfo().total) return res.json({ error: "Download the history first." }); res.json({ result: rbt.rainSimulate(rbt.loadRain(), (req.body || {}).params || {}) }); } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });
-app.post("/api/rain/bt/best", users.requireOwner, express.json(), (req, res) => { const cs = (req.body || {}).cities; if (!rbt.rainInfo().total) return res.json({ error: "Download the history first." }); if (rainSw.running) return res.json({ error: "A search is already running." }); Object.assign(rainSw, { running: true, pct: 0, error: null }); (async () => { try { const r = await rbt.rainSweep(rbt.loadRain(), 25, (p) => { rainSw.pct = p; }, undefined, Array.isArray(cs) ? cs : null); try { fs.mkdirSync(path.dirname(rainBestFile()), { recursive: true }); fs.writeFileSync(rainBestFile(), JSON.stringify(r)); } catch {} } catch (e) { rainSw.error = String(e.message).slice(0, 100); } finally { rainSw.running = false; rainSw.pct = 100; } })(); res.json({ sw: rainSw }); });
-app.get("/api/weather/bt", users.requireOwner, (req, res) => { const k = wxKind(req); res.json({ info: wbt.histInfo(k.list), dl: wbt.dlState, defaults: wbt.DEFAULTS, best: wbt.loadBest(k.tag), kind: k.low ? "low" : "high" }); });
+app.post("/api/rain/bt/run", users.requireUser, express.json(), (req, res) => { try { if (!rbt.rainInfo().total) return res.json({ error: "Download the history first." }); res.json({ result: rbt.rainSimulate(rbt.loadRain(), (req.body || {}).params || {}) }); } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });
+app.post("/api/rain/bt/best", users.requireUser, express.json(), (req, res) => { const cs = (req.body || {}).cities; if (!rbt.rainInfo().total) return res.json({ error: "Download the history first." }); if (rainSw.running) return res.json({ error: "A search is already running." }); Object.assign(rainSw, { running: true, pct: 0, error: null }); (async () => { try { const r = await rbt.rainSweep(rbt.loadRain(), 25, (p) => { rainSw.pct = p; }, undefined, Array.isArray(cs) ? cs : null); try { fs.mkdirSync(path.dirname(rainBestFile()), { recursive: true }); fs.writeFileSync(rainBestFile(), JSON.stringify(r)); } catch {} } catch (e) { rainSw.error = String(e.message).slice(0, 100); } finally { rainSw.running = false; rainSw.pct = 100; } })(); res.json({ sw: rainSw }); });
+app.get("/api/weather/bt", users.requireUser, (req, res) => { const k = wxKind(req); res.json({ info: wbt.histInfo(k.list), dl: wbt.dlState, defaults: wbt.DEFAULTS, best: wbt.loadBest(k.tag), kind: k.low ? "low" : "high" }); });
 app.post("/api/weather/bt/download", users.requireOwner, (req, res) => { const k = wxKind(req); wbt.download(Math.min(120, Math.max(7, Number((req.body || {}).days) || 45)), k.list, k.low); res.json({ info: wbt.histInfo(k.list), dl: wbt.dlState }); });
-app.post("/api/weather/bt/run", users.requireOwner, (req, res) => { try { const k = wxKind(req), d = wbt.loadAll(k.list); if (!wbt.histInfo(k.list).total) return res.json({ error: "Download the history first." }); res.json({ result: wbt.simulate(d, (req.body || {}).params || {}, null, k.list) }); } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });
+app.post("/api/weather/bt/run", users.requireUser, (req, res) => { try { const k = wxKind(req), d = wbt.loadAll(k.list); if (!wbt.histInfo(k.list).total) return res.json({ error: "Download the history first." }); res.json({ result: wbt.simulate(d, (req.body || {}).params || {}, null, k.list) }); } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });
 let wxSweeping = false;
-app.post("/api/weather/bt/best", users.requireOwner, async (req, res) => { try { const k = wxKind(req); if (!wbt.histInfo(k.list).total) return res.json({ error: "Download the history first." }); if (wxSweeping) return res.json({ error: "A search is already running." }); wxSweeping = true; try { res.json({ best: await wbt.sweepFull(wbt.loadAll(k.list), 25, undefined, undefined, k.list, k.tag) }); } finally { wxSweeping = false; } } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });
-app.post("/api/weather/config", users.requireOwner, express.json(), (req, res) => { const w = wxGet(); if (!w) return res.status(400).json({ error: "No admin account." }); res.json(w.config(req.body || {})); });
+app.post("/api/weather/bt/best", users.requireUser, async (req, res) => { try { const k = wxKind(req); if (!wbt.histInfo(k.list).total) return res.json({ error: "Download the history first." }); if (wxSweeping) return res.json({ error: "A search is already running." }); wxSweeping = true; try { res.json({ best: await wbt.sweepFull(wbt.loadAll(k.list), 25, undefined, undefined, k.list, k.tag) }); } finally { wxSweeping = false; } } catch (e) { res.status(500).json({ error: String(e.message).slice(0, 100) }); } });
+app.post("/api/weather/config", users.requireUser, express.json(), (req, res) => { const e = wxArmCheck(req.uid, req.body); if (e) return res.json({ error: e }); wxEnsure(req.uid); res.json(wxFor(req.uid).config(req.body || {})); });
 import { createCopy } from "./copy.js";
 const copyT = createCopy({ liveFor }); copyT.start();
 const cw = (fn) => async (req, res) => { try { res.json(await fn(req)); } catch (e) { res.status(400).json({ error: String(e.message || e) }); } };
@@ -2648,7 +2661,7 @@ app.get("/api/me/balance", users.requireUser, wrap(async (req, res) => { // live
     if (rows.length) { const cp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(cp)) p[k] = Math.round(((Number(p[k]) || 0) + cp[k]) * 100) / 100; }
   } catch (e) { /* keep the stack-bot figure */ }
   try { // admin only: settled weather bets count in the menu's profit too
-    if (users.isOwner(req.uid)) { const w = wxGet(), rb = rainGet(), rows = [...(w ? w.settledRows() : []), ...(rb ? rb.settledRows() : [])]; if (rows.length) { const wp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(wp)) p[k] = Math.round(((Number(p[k]) || 0) + wp[k]) * 100) / 100; } }
+    { const w = wxFor(req.uid), rb = rainFor(req.uid), rows = [...(w ? w.settledRows() : []), ...(rb ? rb.settledRows() : [])]; if (rows.length) { const wp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(wp)) p[k] = Math.round(((Number(p[k]) || 0) + wp[k]) * 100) / 100; } }
   } catch (e) { /* keep the figure without weather */ }
   res.json({ since, connected: true, owner: users.isOwner(req.uid), live: !!v.armed, inTrade: !!v.armed && Number(v.openCost) > 0, paper: paperRunning(req.uid), botId: v.botId || null, botIds: v.botIds || [], armed: !!v.armed, balance: v.balance, stale: !!v.stale, error: v.error || null, pnl: p, fills: (v.orders || []).filter((o) => o.filled > 0).slice(0, 10).map((o) => ({ t: o.t, ticker: o.ticker, side: o.side, filled: o.filled, bot: o.bot })) });
 }));
