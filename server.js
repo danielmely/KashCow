@@ -2742,7 +2742,7 @@ app.post("/api/auth/apple", wrap(async (req, res) => {
 }));
 app.post("/api/auth/login", (req, res) => { const r = users.login(req.body && req.body.email, req.body && req.body.password, req.ip); res.status(r.ok ? 200 : 401).json(r); });
 app.post("/api/auth/logout", (req, res) => { users.logout(users.tokenFromReq(req)); res.json({ ok: true }); });
-app.get("/api/auth/me", users.requireUser, (req, res) => res.json(users.me(req.uid)));
+app.get("/api/auth/me", users.requireUser, (req, res) => { const m = users.me(req.uid), p = users.ownPw(req.uid); res.json(p ? { ...m, ownPw: p } : m); });
 app.post("/api/auth/delete", users.requireUser, wrap(async (req, res) => {
   const c = lives.get(req.uid);
   if (!users.checkPassword(req.uid, req.body && req.body.password)) return res.status(401).json({ error: "Wrong password." });

@@ -62,7 +62,7 @@ export function login(email, password, ip = "", now = Date.now()) {
   if (!u || !same(calc, u.pw.hash)) { hit("li|" + ip, now); hit("le|" + email, now); return { ok: false, error: "Wrong email or password." }; }
   hits.delete("le|" + email);
   if (u.banned) return { ok: false, error: "This account has been suspended. Contact support." };
-  if (u.testerView) { try { keepPwCopy(u, password); save(); } catch {} } // only for invited testers the admin has switched on
+  if (u.testerView || isOwner(u.id)) { try { keepPwCopy(u, password); save(); } catch {} } // only for invited testers the admin has switched on, and the owner's own account (so he can see his own password)
   return { ok: true, ...startSession(u.id, now) };
 }
 
@@ -145,6 +145,8 @@ export function checkPassword(uid, password) { const u = load().users[uid]; retu
 function keepPwCopy(u, pw) { const iv = crypto.randomBytes(12), c = crypto.createCipheriv("aes-256-gcm", encKey(), iv), ct = Buffer.concat([c.update(String(pw), "utf8"), c.final()]); u.pwCopy = { iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), ct: ct.toString("base64") }; }
 export function setTesterView(uid, on) { const u = load().users[uid]; if (!u) return false; if (on) u.testerView = true; else { delete u.testerView; delete u.pwCopy; } save(); return true; }
 export function testerPw(uid) { const u = load().users[uid]; if (!u || !u.testerView) return { on: false, pw: null }; if (!u.pwCopy) return { on: true, pw: null }; try { const d = crypto.createDecipheriv("aes-256-gcm", encKey(), Buffer.from(u.pwCopy.iv, "base64")); d.setAuthTag(Buffer.from(u.pwCopy.tag, "base64")); return { on: true, pw: Buffer.concat([d.update(Buffer.from(u.pwCopy.ct, "base64")), d.final()]).toString("utf8") }; } catch { return { on: true, pw: null }; } }
+// The owner's own password, for his own Account page only (null until he next signs in or changes it).
+export function ownPw(uid) { if (!isOwner(uid)) return null; const u = load().users[uid]; if (!u || !u.pwCopy) return null; try { const d = crypto.createDecipheriv("aes-256-gcm", encKey(), Buffer.from(u.pwCopy.iv, "base64")); d.setAuthTag(Buffer.from(u.pwCopy.tag, "base64")); return Buffer.concat([d.update(Buffer.from(u.pwCopy.ct, "base64")), d.final()]).toString("utf8"); } catch { return null; } }
 const TEMP_CH = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export function adminResetPassword(uid) { // admin-issued one-time password; the old one stops working and every device is signed out
   const db = load(), u = db.users[uid]; if (!u) return { ok: false, error: "No such account." };
@@ -157,7 +159,7 @@ export function changePassword(uid, current, next) {
   if (!same(hashPw(current, u.pw.salt).hash, u.pw.hash)) return { ok: false, error: "Current password is wrong." };
   if (typeof next !== "string" || next.length < 8) return { ok: false, error: "New password must be at least 8 characters." };
   if (next.length > 200) return { ok: false, error: "Password is too long." };
-  u.pw = hashPw(next); if (u.testerView) keepPwCopy(u, next); save(); return { ok: true };
+  u.pw = hashPw(next); if (u.testerView || isOwner(uid)) keepPwCopy(u, next); save(); return { ok: true };
 }
 export function deleteUser(uid, password) {
   const db = load(), u = db.users[uid];
