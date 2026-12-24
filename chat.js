@@ -37,6 +37,12 @@ export function postWin(uid, w) {
   const m = { id: seq++, t: now, room, uid, h: idHash(uid), name: pr.name, since: pr.since, admin: U.isOwner(uid), text: pickComment(st), lk: [], win: { coin, side, chance, cost: Math.round(cost * 100) / 100, paid: Math.round(paid * 100) / 100 } };
   r.push(m); if (r.length > KEEP) r.shift(); append(room, m); return true;
 }
+// Ready-to-paste line for a winning bet (for posting by hand on Kalshi Social). Null for losses.
+export function winText(w) {
+  const cost = Number(w && w.cost), paid = Number(w && w.paid); if (!(cost > 0) || !(paid > cost)) return null;
+  const tk = String((w && (w.ticker || w.coin)) || "").slice(0, 40), c = Math.round(Number(w.chance) || 0);
+  return `🏆 Win +$${(paid - cost).toFixed(2)} on ${tk} (${String(w.side || "").toUpperCase()}${c ? ", bot called " + c + "%" : ""}). Cost $${cost.toFixed(2)}, paid $${paid.toFixed(2)}. Bot did the work.`;
+}
 export function mount(app, users, wrap) {
   load(); U = users;
   app.get("/api/chat/share", users.requireOwner, (req, res) => { const s = share[req.uid] || {}; res.json({ on: !!s.on, room: rooms[s.room] ? s.room : "na" }); });

@@ -243,6 +243,8 @@ test("win sharing: card is posted only when opted in, for real wins, once per ma
   const users = { requireUser: (q, r, n) => n && n(), requireOwner() {}, isOwner: () => true, chatProfile: () => ({ name: "dxnny", since: 1 }) };
   try { chat.mount(app, users, (f) => f); } catch {}
   const w = { ticker: "KXETH15M-X1", coin: "ETH", side: "yes", chance: 93.5, cost: 6.57, paid: 6.95 };
+  assert.equal(chat.winText({ ticker: "KXHIGHNY-X", side: "no", chance: 81.4, cost: 1, paid: 1.5 }), "🏆 Win +$0.50 on KXHIGHNY-X (NO, bot called 81%). Cost $1.00, paid $1.50. Bot did the work.");
+  assert.equal(chat.winText({ ticker: "A", side: "yes", cost: 1, paid: 0.5 }), null, "no text for a loss");
   assert.equal(chat.postWin("u1", w), false, "off by default");
   if (handlers["POST /api/chat/share"]) { let out; handlers["POST /api/chat/share"]({ uid: "u1", body: { on: true, room: "na" } }, { status: () => ({ json: (x) => (out = x) }), json: (x) => (out = x) }); assert.ok(out.ok); }
   assert.equal(chat.postWin("u1", { ...w, paid: 6.0 }), false, "losses never post");

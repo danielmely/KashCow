@@ -1008,7 +1008,7 @@ function liveFor(uid) {
   let c = lives.get(uid);
   if (!c) {
     const file = path.join(LIVE_DIR(), uid + ".json"), keyOf = () => { const k = users.getKalshiKey(uid); if (!k) throw new Error("No Kalshi key connected."); return { id: k.id, pem: k.pem }; };
-    c = createLive({ ping: () => kalshiSend("GET", "/exchange/status", undefined, keyOf()), onWin: (w) => { try { chat.postWin(uid, w); } catch {} }, tell: (kind, text) => { try { feed.add(uid, kind, text); } catch {} tg.send(uid, kind, text); if (kind === "start" && !users.isOwner(uid)) ownerTg(`${text} · ${(users.userList().find((u) => u.uid === uid) || {}).email || "a user"}`); }, botTickers: () => new Set((botOrdersByUser().get(uid) || []).map((o) => o.ticker)), ledger: (rec) => ledgerAdd(uid, rec), guard, newsBlocked: () => cal.newsReason(users.getNewsBlock(uid)), entitled: () => users.isSubscribed(uid), state: loadLive(file), persist: (st) => { try { fs.mkdirSync(LIVE_DIR(), { recursive: true }); fs.writeFileSync(file, JSON.stringify(st), { mode: 0o600 }); } catch {} }, getKeySet: () => users.hasKalshiKey(uid) && !!users.getKalshiKey(uid),
+    c = createLive({ ping: () => kalshiSend("GET", "/exchange/status", undefined, keyOf()), onWin: (w) => shareWin(uid, w), tell: (kind, text) => { try { feed.add(uid, kind, text); } catch {} tg.send(uid, kind, text); if (kind === "start" && !users.isOwner(uid)) ownerTg(`${text} · ${(users.userList().find((u) => u.uid === uid) || {}).email || "a user"}`); }, botTickers: () => new Set((botOrdersByUser().get(uid) || []).map((o) => o.ticker)), ledger: (rec) => ledgerAdd(uid, rec), guard, newsBlocked: () => cal.newsReason(users.getNewsBlock(uid)), entitled: () => users.isSubscribed(uid), state: loadLive(file), persist: (st) => { try { fs.mkdirSync(LIVE_DIR(), { recursive: true }); fs.writeFileSync(file, JSON.stringify(st), { mode: 0o600 }); } catch {} }, getKeySet: () => users.hasKalshiKey(uid) && !!users.getKalshiKey(uid),
       api: { get: (p) => noted(kalshiReadWith(keyOf(), p)), post: (p, b) => noted(kalshiSend("POST", p, b, keyOf())), del: (p) => noted(kalshiSend("DELETE", p, undefined, keyOf())) } });
     lives.set(uid, c);
   }
@@ -1036,13 +1036,13 @@ function wxParts(uid) {
 }
 function wxFor(uid) {
   if (!uid) return null; let w = wxEng.get(uid); if (w) return w;
-  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson, onWin: (w) => { try { chat.postWin(uid, w); } catch {} } };
+  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson, onWin: (w) => shareWin(uid, w) };
   if (!P.own) { const st = loadWeather(P.file("weather")); if (!fs.existsSync(P.file("weather"))) Object.assign(st, { armed: false, stake: 1, cityDay: 3, maxOpen: 10, dayLoss: 5 }); opts.state = st; opts.persist = P.save("weather"); }
   w = createWeather(opts); wxEng.set(uid, w); return w;
 }
 function rainFor(uid) {
   if (!uid) return null; let r = rainEng.get(uid); if (r) return r;
-  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson, onWin: (w) => { try { chat.postWin(uid, w); } catch {} } };
+  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson, onWin: (w) => shareWin(uid, w) };
   if (!P.own) { opts.state = loadRainBot(P.file("rainbot")); opts.persist = P.save("rainbot"); }
   r = createRainBot(opts); rainEng.set(uid, r); return r;
 }
@@ -2182,6 +2182,15 @@ app.post("/api/admin/reader/backtest", users.requireOwner, async (req, res) => {
 app.post("/api/admin/screener", users.requireOwner, (req, res) => res.json({ settings: screener.setSettings(req.body || {}) }));
 app.get("/api/admin/streak", users.requireOwner, (req, res) => res.json({ on: SA.on, n: SA.n, coins: SA.coins, all: Object.entries(hist.COINS).map(([k, v]) => ({ code: k, label: v.label })), now: saNow() }));
 app.post("/api/admin/streak", users.requireOwner, (req, res) => { const b = req.body || {}; if (typeof b.on === "boolean") SA.on = b.on; if (b.n !== undefined) SA.n = Math.max(2, Math.min(10, Math.round(Number(b.n)) || 5)); if (Array.isArray(b.coins)) SA.coins = b.coins.filter((c) => hist.coinOk(c)); saSave(); res.json({ ok: true, on: SA.on, n: SA.n, coins: SA.coins }); });
+// A winning bet: posts the chat card (if on) and, for the owner, sends a ready-to-paste line to Telegram and the app feed so it can be posted on Kalshi Social by hand.
+function shareWin(uid, w) {
+  try { chat.postWin(uid, w); } catch {}
+  try {
+    if (!users.isOwner(uid)) return;
+    const text = chat.winText(w); if (!text) return;
+    feed.add(uid, "win", text); tg.send(uid, "win", text);
+  } catch {}
+}
 function ownerTg(text) { try { for (const o of users.userList()) if (users.isOwner(o.uid)) tg.send(o.uid, null, text); } catch {} }
 function newAcct(before, how) { try { const l = users.userList(); if (l.length > before) { const n = l.reduce((a, b) => ((b.created || 0) > (a.created || 0) ? b : a)); ownerTg(`🆕 New account${how}: ${n.email}`); } } catch {} }
 const refSeen = new Map();
