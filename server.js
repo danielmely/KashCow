@@ -1036,13 +1036,13 @@ function wxParts(uid) {
 }
 function wxFor(uid) {
   if (!uid) return null; let w = wxEng.get(uid); if (w) return w;
-  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson };
+  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson, onWin: (w) => { try { chat.postWin(uid, w); } catch {} } };
   if (!P.own) { const st = loadWeather(P.file("weather")); if (!fs.existsSync(P.file("weather"))) Object.assign(st, { armed: false, stake: 1, cityDay: 3, maxOpen: 10, dayLoss: 5 }); opts.state = st; opts.persist = P.save("weather"); }
   w = createWeather(opts); wxEng.set(uid, w); return w;
 }
 function rainFor(uid) {
   if (!uid) return null; let r = rainEng.get(uid); if (r) return r;
-  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson };
+  const P = wxParts(uid), opts = { api: P.api, tell: P.tell, getJson: sharedJson, onWin: (w) => { try { chat.postWin(uid, w); } catch {} } };
   if (!P.own) { opts.state = loadRainBot(P.file("rainbot")); opts.persist = P.save("rainbot"); }
   r = createRainBot(opts); rainEng.set(uid, r); return r;
 }

@@ -64,7 +64,7 @@ export function modelFor({ hours, obs, nowH, bias = 0.6 }) {
   if (mu == null) return null;
   return { mu, sigma: sigmaAt(nowH, obsMax != null), obsMax };
 }
-export function createWeather({ api, state = loadWeather(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now(), getJson = async (url) => { const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(url.split("?")[0].slice(-40) + " " + r.status); return r.json(); }, tell = () => {} }) {
+export function createWeather({ api, onWin = () => {}, state = loadWeather(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now(), getJson = async (url) => { const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(url.split("?")[0].slice(-40) + " " + r.status); return r.json(); }, tell = () => {} }) {
   const S = state; if (!Array.isArray(S.bets)) S.bets = []; if (!Array.isArray(S.events)) S.events = [];
   // up to five separate bots, each with its own settings, bets and loss limit (they may overlap); the first one carries the settings the single bot used to have
   const MAXBOTS = 5, BOTK = [["sigmaMult", 1], ["bias", 0.6], ["minWin", 0.55], ["fromH", 6], ["toH", 22.5], ["stake", 3], ["edge", 8], ["cityDay", 9], ["maxOpen", 40], ["dayLoss", 20]];
@@ -163,7 +163,8 @@ export function createWeather({ api, state = loadWeather(), persist = (s) => { t
       if (b.status !== "open" || !b.close || now() < b.close + 60000) continue;
       try {
         const m = ((await api.get("/markets/" + encodeURIComponent(b.ticker))) || {}).market || {}, res = m.result;
-        if (res === "yes" || res === "no") { const won = res === b.side, fee = Math.round(feeC(b.filled ? b.cost / b.filled : 50) * b.filled); b.status = "settled"; b.won = won; b.pnl = (won ? b.filled * 100 - b.cost : -b.cost) - fee; b.settledAt = now(); save(); }
+        if (res === "yes" || res === "no") { const won = res === b.side, fee = Math.round(feeC(b.filled ? b.cost / b.filled : 50) * b.filled); b.status = "settled"; b.won = won; b.pnl = (won ? b.filled * 100 - b.cost : -b.cost) - fee; b.settledAt = now(); save();
+          if (won && b.pnl > 0 && b.filled > 0) { try { onWin({ ticker: b.ticker, coin: ((/^KXHIGH(\w+?)-/.exec(b.ticker) || [])[1] || ""), side: b.side, chance: 100 * (b.side === "yes" ? b.p : 1 - b.p), cost: b.cost / 100, paid: b.filled }); } catch {} } }
         else if (now() > b.close + 3 * 86400000) { b.status = "unknown"; save(); }
       } catch {}
     }

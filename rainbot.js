@@ -18,7 +18,7 @@ export const binOf = (rem) => (rem < 0.05 ? 0 : rem < 0.3 ? 1 : rem < 1 ? 2 : re
 export function calibrate(H, hour) { // chance of rain by bin, from every saved day, at this entry hour (days already wet are priced separately)
   const t = {}; for (const c of RAIN_CITIES) for (const D of Object.values((H.days || {})[c[0]] || {})) { if (sum(D.ob, 0, hour) >= RAIN_MM) continue; const k = binOf(sum(D.fc, hour, 24)), x = (t[k] ||= { n: 0, w: 0 }); x.n++; x.w += D.won; } return t;
 }
-export function createRainBot({ api, state = loadRainBot(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now(), getJson = async (u) => { const r = await fetch(u, { headers: UA, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(u.split("?")[0].slice(-40) + " " + r.status); return r.json(); }, loadHist = loadRain, tell = () => {} }) {
+export function createRainBot({ api, onWin = () => {}, state = loadRainBot(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now(), getJson = async (u) => { const r = await fetch(u, { headers: UA, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(u.split("?")[0].slice(-40) + " " + r.status); return r.json(); }, loadHist = loadRain, tell = () => {} }) {
   const S = state; if (!Array.isArray(S.bets)) S.bets = []; if (!Array.isArray(S.events)) S.events = [];
   const save = () => persist(S), ev = (msg) => { S.events.unshift({ t: now(), msg }); S.events.length = Math.min(S.events.length, 80); save(); };
   const cents = (d) => (d == null || d === "" ? null : Math.round(Number(d) * 100));
@@ -60,7 +60,8 @@ export function createRainBot({ api, state = loadRainBot(), persist = (s) => { t
     for (const b of S.bets) {
       if (b.status !== "open" || !b.close || now() < b.close + 60000) continue;
       try { const m = ((await api.get("/markets/" + encodeURIComponent(b.ticker))) || {}).market || {}, res = m.result;
-        if (res === "yes" || res === "no") { const won = res === b.side, fee = Math.round(feeC(b.filled ? b.cost / b.filled : 50) * b.filled); b.status = "settled"; b.won = won; b.pnl = (won ? b.filled * 100 - b.cost : -b.cost) - fee; b.settledAt = now(); save(); }
+        if (res === "yes" || res === "no") { const won = res === b.side, fee = Math.round(feeC(b.filled ? b.cost / b.filled : 50) * b.filled); b.status = "settled"; b.won = won; b.pnl = (won ? b.filled * 100 - b.cost : -b.cost) - fee; b.settledAt = now(); save();
+          if (won && b.pnl > 0 && b.filled > 0) { try { onWin({ ticker: b.ticker, coin: "RAIN" + b.ticker.split("-").pop(), side: b.side, chance: 100 * b.p, cost: b.cost / 100, paid: b.filled }); } catch {} } }
         else if (now() > b.close + 3 * 86400000) { b.status = "unknown"; save(); } } catch {}
     }
   }

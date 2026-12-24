@@ -676,13 +676,14 @@ test("rain bot: prices from learned chance, buys only when armed and cheap, sett
   const t = calibrate({ days }, 8); assert.equal(t[0].n, 30); assert.equal(t[4].n, 30); assert.ok(t[0].w === 0 && t[4].w === 30);
   const c = RAIN_CITIES.find((x) => x[0] === "CHI"), t0 = Date.UTC(2026, 11, 23, 14, 10); // 8:10 AM Chicago
   const dc = "26DEC23", mkt = (side) => ({ ticker: "KXRAIN-" + dc + "-CHI", yes_ask_dollars: side === "cheap" ? "0.65" : "0.97", no_ask_dollars: "0.45", close_time: "2026-12-24T06:00:00Z" });
-  const mk = (armed, m) => { const posts = []; const b = createRainBot({ api: { get: async (p) => (p.startsWith("/markets?") ? { markets: [m] } : { market: { result: "yes" } }), post: async (p, body) => { posts.push(body); return { fill_count: Number(body.count), average_fill_price: body.price }; } }, state: { armed, hour: 8, edge: 12, minWin: 0.8, stake: 1, maxPer: 6, dayCap: 10, dayLoss: 5, minBin: 12, cities: ["CHI"], bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, now: () => t0, loadHist: () => ({ days }), getJson: async () => ({ hourly: { time: Array.from({ length: 24 }, (_, i) => "2026-12-23T" + String(i).padStart(2, "0") + ":00"), precipitation: [...Array(8).fill(0), ...Array(16).fill(0.5)] } }) }); return { b, posts }; };
+  const mk = (armed, m) => { const posts = []; const b = createRainBot({ onWin: (w) => (globalThis.__rw ||= []).push(w), api: { get: async (p) => (p.startsWith("/markets?") ? { markets: [m] } : { market: { result: "yes" } }), post: async (p, body) => { posts.push(body); return { fill_count: Number(body.count), average_fill_price: body.price }; } }, state: { armed, hour: 8, edge: 12, minWin: 0.8, stake: 1, maxPer: 6, dayCap: 10, dayLoss: 5, minBin: 12, cities: ["CHI"], bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, now: () => t0, loadHist: () => ({ days }), getJson: async () => ({ hourly: { time: Array.from({ length: 24 }, (_, i) => "2026-12-23T" + String(i).padStart(2, "0") + ":00"), precipitation: [...Array(8).fill(0), ...Array(16).fill(0.5)] } }) }); return { b, posts }; };
   let r = mk(false, mkt("cheap")); await r.b.tick(); assert.equal(r.posts.length, 0); assert.equal(r.b.state.last.CHI.side, "yes"); // looks but does not buy while OFF
   r = mk(true, mkt("cheap")); await r.b.tick(); assert.equal(r.posts.length, 1); assert.equal(r.posts[0].ticker, "KXRAIN-26DEC23-CHI"); assert.equal(r.posts[0].side, "bid"); assert.equal(r.posts[0].price, "0.66");
   await r.b.tick(); assert.equal(r.posts.length, 1); // never buys the same market twice
   r = mk(true, mkt("dear")); await r.b.tick(); assert.equal(r.posts.length, 0); // price 97 is too high
   const early = createRainBot({ api: { get: async () => ({ markets: [mkt("cheap")] }), post: async () => ({}) }, state: { armed: true, hour: 8, edge: 12, minWin: 0.8, stake: 1, maxPer: 6, dayCap: 10, dayLoss: 5, minBin: 12, bets: [], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, now: () => Date.UTC(2026, 11, 23, 11, 0), loadHist: () => ({ days }), getJson: async () => ({ hourly: { time: [], precipitation: [] } }) }); await early.tick(); assert.equal(early.state.bets.length, 0);
   r = mk(true, mkt("cheap")); await r.b.tick(); r.b.state.bets[0].close = t0 - 120000; await r.b.tick(); assert.equal(r.b.state.bets[0].status, "settled"); assert.equal(r.b.state.bets[0].won, true); assert.ok(r.b.view().settled === 1);
+  const w = globalThis.__rw && globalThis.__rw[0]; assert.ok(w && w.coin === "RAINCHI" && w.side === "yes" && w.cost > 0 && w.paid > w.cost && w.chance > 50 && w.chance < 100, "win card data");
 });
 
 test("rain backtest: sweep with progress and a custom grid, results carry both halves", async () => {
@@ -697,4 +698,12 @@ test("rain backtest: picking cities limits the bets but not the learning", async
   for (const c of rb.RAIN_CITIES.slice(0, 3)) { H.days[c[0]] = {}; for (let i = 1; i <= 24; i++) { const wet = i % 3 === 0, d = "2026-11-" + String(i).padStart(2, "0"); H.days[c[0]][d] = { won: wet ? 1 : 0, fc: wet ? hrs.map((_, h) => (h >= 8 ? 0.6 : 0)) : hrs, ob: hrs, c: [[Date.parse(d + "T00:00:00Z") / 1000 - 86400, 40, 45], [Date.parse(d + "T23:00:00Z") / 1000, 40, 45]] }; } }
   const all = rb.rainSimulate(H, { hour: 8, edge: 3, minWin: 0.5, minBin: 1 }), one = rb.rainSimulate(H, { hour: 8, edge: 3, minWin: 0.5, minBin: 1, cities: [rb.RAIN_CITIES[0][0]] }), none = rb.rainSimulate(H, { hour: 8, edge: 3, minWin: 0.5, minBin: 1, cities: [] });
   assert.ok(all.bets > one.bets && one.bets > 0); assert.equal(none.bets, 0); assert.ok(Object.keys(one.city).length === 1);
+});
+
+test("Weather win: a settled winning weather bet is handed to the chat share with the card data", async () => {
+  const wx = await import("../weather.js"), t0 = Date.UTC(2026, 11, 22, 15), wins = [];
+  const bet = { t: t0 - 86400000, bot: 1, ticker: "KXHIGHNY-26DEC21-B50.5", side: "no", wanted: 5, limit: 60, saw: 59, p: 0.3, close: t0 - 100000, filled: 5, cost: 150, status: "open" };
+  const w = wx.createWeather({ onWin: (x) => wins.push(x), api: { get: async (u) => (u.startsWith("/markets/") ? { market: { result: "no" } } : { markets: [] }), post: async () => ({}) }, state: { armed: false, stake: 3, edge: 8, cityDay: 9, maxOpen: 40, dayLoss: 20, cities: [], bets: [bet], events: [], last: {}, since: 0, gapMs: 0 }, persist: () => {}, now: () => t0, getJson: async () => ({ markets: [] }) });
+  await w.tick(); assert.equal(bet.status, "settled"); assert.equal(wins.length, 1);
+  assert.deepEqual({ coin: wins[0].coin, side: wins[0].side, cost: wins[0].cost, paid: wins[0].paid, chance: Math.round(wins[0].chance) }, { coin: "NY", side: "no", cost: 1.5, paid: 5, chance: 70 });
 });
