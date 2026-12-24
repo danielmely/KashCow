@@ -1531,6 +1531,28 @@ async function tickReport() {
 }
 { const REPORT_AT = Date.parse("2026-12-24T19:45:00-05:00"), flag = path.join(process.env.DATA_DIR || "./data", "tickreport-v1.done"); const iv = setInterval(() => { try { if (Date.now() < REPORT_AT || fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); tickReport().catch((e) => console.log("TICKS-REPORT failed " + e.message)); } catch {} }, 60000); if (iv.unref) iv.unref(); }
 app.get("/api/admin/ticks/report", users.requireOwner, wrap(async (_req, res) => { res.json({ started: true }); tickReport().catch((e) => console.log("TICKS-REPORT failed " + e.message)); })); // run the study on whatever has been recorded so far (results go to the log)
+// Order-book study (read-only): does bid-vs-ask size at 10/5/2 minutes before close predict who wins, beyond the price itself? Results go to the log as BOOK-REPORT lines.
+async function bookReport() {
+  const dir = TICK_DIR(), files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^ticks-\d{8}\.csv$/.test(f)).sort() : [], rows = [], num = (x) => (x === "" || x == null ? null : Number(x));
+  for (const f of files) for (const ln of fs.readFileSync(path.join(dir, f), "utf8").split("\n")) { if (ln[0] !== "B") continue; const p = ln.split(","); if (p.length < 12) continue;
+    rows.push({ t: +p[1], tkr: p[2], B: +p[3], yb: num(p[4]), ybs: num(p[5]), ya: num(p[6]), yas: num(p[7]), nb: num(p[8]), nbs: num(p[9]), na: num(p[10]), nas: num(p[11]) }); }
+  const tickers = [...new Set(rows.map((r) => r.tkr))], res = {}; let idx = 0;
+  await Promise.all([0, 1, 2, 3].map(async () => { while (idx < tickers.length) { const t = tickers[idx++]; for (let tr = 0; tr < 2 && !res[t]; tr++) { try { const j = await getJson(BASE + "/markets/" + encodeURIComponent(t)), r = j.market && j.market.result; if (r === "yes" || r === "no") res[t] = r; } catch {} await new Promise((x) => setTimeout(x, 150)); } } }));
+  const t0 = Math.min(...rows.map((r) => r.t)), t1 = Math.max(...rows.map((r) => r.t)), mid = (t0 + t1) / 2, r1 = (x) => Math.round(x * 10) / 10;
+  console.log("BOOK-REPORT-COVERAGE " + JSON.stringify({ files: files.length, snapshots: rows.length, markets: tickers.length, resolved: Object.keys(res).length, days: rows.length ? Math.round((t1 - t0) / 864) / 100 : 0 }));
+  const use = rows.filter((r) => res[r.tkr] && r.ybs != null && r.nbs != null && r.ybs + r.nbs > 0 && r.yb != null && r.ya != null).map((r) => ({ ...r, imb: (r.ybs - r.nbs) / (r.ybs + r.nbs), yes: res[r.tkr] === "yes", m: (r.yb + r.ya) / 2 * 100, half: r.t < mid ? "o" : "n" }));
+  const BK = [[-1.01, -0.5], [-0.5, -0.15], [-0.15, 0.15], [0.15, 0.5], [0.5, 1.01]];
+  for (const B of [600, 300, 120]) for (const [lo, hi] of BK) { const a = use.filter((r) => r.B === B && r.imb >= lo && r.imb < hi); if (a.length < 5) continue;
+    console.log("BOOK-REPORT-CAL " + JSON.stringify({ secsLeft: B, imb: lo.toFixed(2) + ".." + hi.toFixed(2), n: a.length, actualYes: r1(a.filter((r) => r.yes).length / a.length * 100), midYes: r1(a.reduce((x, r) => x + r.m, 0) / a.length) })); }
+  const cells = {};
+  for (const r of use) for (const th of [0.2, 0.4, 0.6]) { if (Math.abs(r.imb) < th) continue; for (const mode of ["follow", "fade"]) {
+    const sideYes = (r.imb > 0) === (mode === "follow"), ask = sideYes ? r.ya * 100 : r.na * 100; if (!(ask >= 5 && ask <= 95)) continue;
+    const cost = ask + 1 + strat.feeC(ask + 1), win = sideYes ? r.yes : !r.yes, pnl = ((win ? 100 : 0) - cost) / cost * 100, key = r.B + "|" + th + "|" + mode, c = cells[key] || (cells[key] = { B: r.B, th, mode, n: 0, w: 0, p: 0, on: 0, op: 0, nn: 0, np: 0 });
+    c.n++; if (win) c.w++; c.p += pnl; if (r.half === "o") { c.on++; c.op += pnl; } else { c.nn++; c.np += pnl; } } }
+  for (const c of Object.values(cells).sort((a, b) => b.B - a.B || a.th - b.th || (a.mode < b.mode ? -1 : 1))) console.log("BOOK-REPORT-CELL " + JSON.stringify({ secsLeft: c.B, minImb: c.th, mode: c.mode, bets: c.n, win: r1(c.w / c.n * 100), roi: r1(c.p / c.n), firstHalf: c.on ? { n: c.on, roi: r1(c.op / c.on) } : null, secondHalf: c.nn ? { n: c.nn, roi: r1(c.np / c.nn) } : null }));
+  console.log("BOOK-REPORT done");
+}
+app.get("/api/admin/book/report", users.requireOwner, wrap(async (_req, res) => { res.json({ started: true }); bookReport().catch((e) => console.log("BOOK-REPORT failed " + e.message)); })); // results go to the log
 // Cross-market gap: the 15-minute market against the hourly price ladder that closes at the same moment.
 const XM_SERIES = [["BTC", "KXBTC15M", "KXBTC"], ["ETH", "KXETH15M", "KXETH"]];
 const xmD = (v) => { const x = Number(v); return Number.isFinite(x) ? x * 100 : null; };
