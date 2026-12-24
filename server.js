@@ -1553,6 +1553,10 @@ async function bookReport() {
   console.log("BOOK-REPORT done");
 }
 app.get("/api/admin/book/report", users.requireOwner, wrap(async (_req, res) => { res.json({ started: true }); bookReport().catch((e) => console.log("BOOK-REPORT failed " + e.message)); })); // results go to the log
+// Gold IFVG study (read-only, owner): a Reddit trader's gold futures rules tested on past gold prices; results go to the log as GOLDIFVG-* lines and are saved.
+let goldRun = false;
+app.post("/api/admin/goldifvg/run", users.requireOwner, wrap(async (req, res) => { if (goldRun) return res.json({ started: false, running: true }); goldRun = true; res.json({ started: true }); try { const gs = await import("./goldifvg.js"); await gs.goldStudy(Math.max(30, Math.min(365, Math.round(Number(req.query.days) || 180)))); } catch (e) { console.log("GOLDIFVG failed " + e.message); } goldRun = false; }));
+app.get("/api/admin/goldifvg", users.requireOwner, wrap(async (_req, res) => { const gs = await import("./goldifvg.js"); res.json({ running: goldRun, last: gs.lastStudy() }); }));
 // Cross-market gap: the 15-minute market against the hourly price ladder that closes at the same moment.
 const XM_SERIES = [["BTC", "KXBTC15M", "KXBTC"], ["ETH", "KXETH15M", "KXETH"]];
 const xmD = (v) => { const x = Number(v); return Number.isFinite(x) ? x * 100 : null; };

@@ -709,3 +709,18 @@ test("Weather win: a settled winning weather bet is handed to the chat share wit
   await w.tick(); assert.equal(bet.status, "settled"); assert.equal(wins.length, 1);
   assert.deepEqual({ coin: wins[0].coin, side: wins[0].side, cost: wins[0].cost, paid: wins[0].paid, chance: Math.round(wins[0].chance) }, { coin: "NY", side: "no", cost: 1.5, paid: 5, chance: 70 });
 });
+
+test("gold IFVG study: a bull gap closed below it sells, stops and 1:1 targets resolve on minute candles, costs come off in R", async () => {
+  const g = await import("../goldifvg.js"), open = Date.parse("2026-12-24T23:00:00Z") / 1000;
+  assert.deepEqual(g.sessionOpens(open - 3600, open + 3600), [open], "Thursday 6 pm ET is a session open");
+  assert.deepEqual(g.sessionOpens(Date.parse("2026-12-25T23:00:00Z") / 1000 - 3600, Date.parse("2026-12-25T23:00:00Z") / 1000 + 3600), [], "Friday 6 pm has no session");
+  const B = [[-30, 100, 101, 99.5, 100.5], [-15, 100.5, 103, 100.4, 102.8], [0, 103, 105, 102, 104], [15, 104, 104.5, 100.5, 100.8], [30, 100.8, 100.8, 97, 98], [45, 98, 98, 95, 95.5]];
+  const c1 = []; for (const [off, o, h, l, c] of B) for (let i = 0; i < 15; i++) { const f = i / 14, p = o + (c - o) * f; c1.push({ t: open + off * 60 + i * 60, o: p, c: p, h: i === 7 ? h : Math.max(p, i === 0 ? o : p), l: i === 7 ? l : Math.min(p, i === 0 ? o : p) }); }
+  const bars = g.bars15(c1); assert.equal(bars.length, 6);
+  const t = g.sessionTrade(bars, c1, open, { stop: "swing" });
+  assert.equal(t.side, "short"); assert.equal(t.entry, 100.8); assert.equal(t.stop, 105); assert.ok(Math.abs(t.risk - 4.2) < 1e-9); assert.equal(t.how, "tp"); assert.ok(Math.abs(t.gross - 1) < 1e-9);
+  const tg = g.sessionTrade(bars, c1, open, { stop: "gapFar" }); assert.equal(tg.stop, 102); assert.ok(Math.abs(tg.risk - 1.2) < 1e-9);
+  assert.equal(g.sessionTrade(bars, c1, open, { stop: "swing", minGap: 5 }), null, "a gap smaller than the minimum is ignored");
+  const s = g.stats([t], 0.4); assert.ok(Math.abs(s.avgNetR - (1 - 0.4 / 4.2)) < 0.011 && s.n === 1 && s.tpPct === 100);
+  const r = g.runStudy(c1); assert.equal(r.variants.length, 6);
+});
