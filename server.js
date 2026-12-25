@@ -2156,12 +2156,12 @@ app.post("/api/admin/downloads/resume", users.requireOwner, (_req, res) => { his
 // Admin Downloads page: one market type at a time ("crypto", "comm" or "sports"). Each page lists and controls only its own downloads.
 const SPORTS_ON = process.env.SPORTS_ON === "1";
 const dlMode = (m) => (m === "comm" || (m === "sports" && SPORTS_ON) ? m : "crypto");
-const dlCoins = (mode) => (mode === "sports" ? sports.SPORTS.map((x) => "SPORTS:" + x) : ["BTC", ...ALT].filter((c) => hist.COINS[c] && hist.grp(c) === (mode === "comm" ? "comm" : "crypto")));
+const dlCoins = (mode) => (mode === "sports" ? sports.SPORTS.map((x) => "SPORTS:" + x) : ["BTC", ...ALT].filter((c) => hist.COINS[c] && hist.grp(c) === (mode === "comm" ? "comm" : "crypto") && (mode !== "comm" || c === "GOLD")));
 const dlQ = []; let dlBusy = false; // started downloads run one at a time, to stay inside Kalshi's rate limit
 const dlJob = (c) => (c.startsWith("SPORTS:") ? sports.run(365, 2500, true, c.slice(7)) : c === "BTC" ? hist.keepBtc(true) : hist.keepCoin(c, true));
 const anyDl = () => ["BTC", ...ALT].some((c) => { const d = hist.deepInfoFor(c), k = hist.keep[c]; return d.status === "running" || (k && k.status === "running") || (c === "BTC" && hist.state.status === "running"); }) || sports.state.status === "running";
 async function dlPump() { if (dlBusy) return; dlBusy = true; try { while (dlQ.length) { for (let i = 0; i < 360 && anyDl(); i++) await new Promise((r) => setTimeout(r, 5000)); if (!dlQ.length) break; const c = dlQ.shift(); try { await dlJob(c); } catch (e) { console.error("download", c, e.message || e); } } } finally { dlBusy = false; } }
-const dlEnqueue = (c) => { if (hist.grp(c) === "comm") return; /* commodity downloads are retired */ if (!c.startsWith("SPORTS:")) hist.forceDeepFor(c); if (!dlQ.includes(c)) dlQ.push(c); dlPump(); };
+const dlEnqueue = (c) => { if (hist.grp(c) === "comm" && c !== "GOLD") return; /* only gold is downloaded on the commodities page */ if (!c.startsWith("SPORTS:")) hist.forceDeepFor(c); if (!dlQ.includes(c)) dlQ.push(c); dlPump(); };
 const dlRows = (mode) => {
   const D = 86400000, dayStart = Math.floor((Date.now() - 5 * 3600000) / D) * D + 5 * 3600000, rows = [];
   for (const c of dlCoins(mode)) {
