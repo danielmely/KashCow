@@ -34,7 +34,7 @@ export function postWin(uid, w) {
   const now = Date.now(), st = shared.get(uid) || { last: 0, tickers: [] }; if (w.ticker && st.tickers.includes(w.ticker)) return false; if (w.placedAt && now - w.placedAt > 45 * 60000) return false;
   st.last = now; if (w.ticker) { st.tickers.push(w.ticker); if (st.tickers.length > 50) st.tickers.shift(); } shared.set(uid, st);
   const room = rooms[s.room] ? s.room : "na", r = rooms[room];
-  const m = { id: seq++, t: now, room, uid, h: idHash(uid), name: pr.name, since: pr.since, admin: U.isOwner(uid), text: pickComment(st), lk: [], win: { coin, side, chance, cost: Math.round(cost * 100) / 100, paid: Math.round(paid * 100) / 100 } };
+  const m = { id: seq++, t: now, room, uid, h: idHash(uid), name: pr.name, since: pr.since, admin: U.isOwner(uid), text: "", lk: [], win: { coin, side, chance, cost: Math.round(cost * 100) / 100, paid: Math.round(paid * 100) / 100 } };
   r.push(m); if (r.length > KEEP) r.shift(); append(room, m); return true;
 }
 // Ready-to-paste line for a winning bet (for posting by hand on Kalshi Social). Null for losses.
