@@ -1053,7 +1053,7 @@ const wxGet = () => wxFor(wxOwnerUid()), rainGet = () => rainFor(wxOwnerUid());
 const wxNeedKey = (uid) => !users.getKalshiKey(uid), wxArmCheck = (uid, c) => (c && c.armed === true ? (wxNeedKey(uid) ? "Connect your Kalshi key first." : !users.isOwner(uid) && !users.isSubscribed(uid) ? "Real weather orders need an active subscription." : null) : null);
 app.get("/api/rainbot", users.requireUser, (req, res) => { wxEnsure(req.uid); res.json({ ...rainFor(req.uid).view(), needKey: wxNeedKey(req.uid) }); });
 app.post("/api/rainbot/config", users.requireUser, express.json(), (req, res) => { const e = wxArmCheck(req.uid, req.body); if (e) return res.json({ error: e }); wxEnsure(req.uid); res.json(rainFor(req.uid).config(req.body || {})); });
-app.get("/api/weather", users.requireUser, (req, res) => { wxEnsure(req.uid); res.json({ ...wxFor(req.uid).view(req.query.bot), needKey: wxNeedKey(req.uid) }); });
+app.get("/api/weather", users.requireUser, (req, res) => { wxEnsure(req.uid); const v = wxFor(req.uid).view(req.query.bot); try { const r = rainFor(req.uid).view(), t = v.total || {}, add = (x, y) => Math.round(((Number(x) || 0) + (Number(y) || 0)) * 100) / 100; v.total = { ...t, today: add(t.today, r.today), pnl: add(t.pnl, r.pnl), open: add(t.open, r.open) }; } catch {} res.json({ ...v, needKey: wxNeedKey(req.uid) }); }); // the side menu totals include the rain bot
 import * as wbt from "./weatherbt.js";
 import { CITIES_LOW } from "./weather.js";
 import * as rbt from "./rainbt.js";
