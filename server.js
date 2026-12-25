@@ -1611,7 +1611,7 @@ app.get("/api/admin/goldifvg", users.requireOwner, wrap(async (_req, res) => { c
 // One-time runs of the two read-only studies (flag files stop repeats): the gold rules study, then the order-book study.
 { const flag = (n) => path.join(process.env.DATA_DIR || "./data", n), t = setTimeout(async () => { try {
   if (!fs.existsSync(flag("goldifvg-v2.done"))) { fs.writeFileSync(flag("goldifvg-v2.done"), "1"); goldRun = true; try { const gs = await import("./goldifvg.js"); await gs.goldStudy(180); } finally { goldRun = false; } }
-  if (!fs.existsSync(flag("bookreport-v2.done"))) { fs.writeFileSync(flag("bookreport-v2.done"), "1"); await bookReport(); }
+  if (!fs.existsSync(flag("bookreport-v3.done"))) { fs.writeFileSync(flag("bookreport-v3.done"), "1"); await bookReport(); }
 } catch (e) { console.log("STUDIES failed " + e.message); } }, 240000); if (t.unref) t.unref(); }
 // Cross-market gap: the 15-minute market against the hourly price ladder that closes at the same moment.
 const XM_SERIES = [["BTC", "KXBTC15M", "KXBTC"], ["ETH", "KXETH15M", "KXETH"]];
