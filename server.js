@@ -1557,6 +1557,11 @@ app.get("/api/admin/book/report", users.requireOwner, wrap(async (_req, res) => 
 let goldRun = false;
 app.post("/api/admin/goldifvg/run", users.requireOwner, wrap(async (req, res) => { if (goldRun) return res.json({ started: false, running: true }); goldRun = true; res.json({ started: true }); try { const gs = await import("./goldifvg.js"); await gs.goldStudy(Math.max(30, Math.min(365, Math.round(Number(req.query.days) || 180)))); } catch (e) { console.log("GOLDIFVG failed " + e.message); } goldRun = false; }));
 app.get("/api/admin/goldifvg", users.requireOwner, wrap(async (_req, res) => { const gs = await import("./goldifvg.js"); res.json({ running: goldRun, last: gs.lastStudy() }); }));
+// One-time runs of the two read-only studies (flag files stop repeats): the gold rules study, then the order-book study.
+{ const flag = (n) => path.join(process.env.DATA_DIR || "./data", n), t = setTimeout(async () => { try {
+  if (!fs.existsSync(flag("goldifvg-v1.done"))) { fs.writeFileSync(flag("goldifvg-v1.done"), "1"); goldRun = true; try { const gs = await import("./goldifvg.js"); await gs.goldStudy(180); } finally { goldRun = false; } }
+  if (!fs.existsSync(flag("bookreport-v1.done"))) { fs.writeFileSync(flag("bookreport-v1.done"), "1"); await bookReport(); }
+} catch (e) { console.log("STUDIES failed " + e.message); } }, 240000); if (t.unref) t.unref(); }
 // Cross-market gap: the 15-minute market against the hourly price ladder that closes at the same moment.
 const XM_SERIES = [["BTC", "KXBTC15M", "KXBTC"], ["ETH", "KXETH15M", "KXETH"]];
 const xmD = (v) => { const x = Number(v); return Number.isFinite(x) ? x * 100 : null; };
