@@ -1479,6 +1479,37 @@ try { xsJob = JSON.parse(fs.readFileSync(XS_JOB_FILE(), "utf8")); } catch {}
     console.log("LIMITSWEEP done");
   } catch (e) { console.log("LIMITSWEEP failed " + e.message); }
 }, 150000); if (t.unref) t.unref(); }
+// ---- Limit bot back test page: "Find best combo". Background search over resting-limit rules for the coins and fee picked on the page, chosen on the older half of the saved days and shown with the newer half as the proof. Read-only; it places no orders.
+const LB_BEST_FILE = () => path.join(process.env.DATA_DIR || "./data", "limit-best.json");
+let lbJob = null; try { lbJob = JSON.parse(fs.readFileSync(LB_BEST_FILE(), "utf8")); if (lbJob && lbJob.status === "running") lbJob.status = "stopped"; } catch {}
+const LB_G = { e1: [8, 10, 12, 14], e2: [1, 2, 4, 6], side: ["yes", "no", "fav", "both"], band: [[2, 98], [15, 85], [25, 75], [35, 65], [40, 60]], off: [0, 1, 2, 3], thru: [0, 1, 2], gap: [0, 4, 8] };
+const lbView = () => (lbJob ? { status: lbJob.status, done: lbJob.done, total: lbJob.total, tested: lbJob.tested, olderPos: lbJob.olderPos, bothPos: lbJob.bothPos, coins: lbJob.coins, mfee: lbJob.mfee, bet: lbJob.bet, at: lbJob.finished || lbJob.started, secs: Math.round(((lbJob.finished || Date.now()) - lbJob.started) / 1000), rows: lbJob.rows || [], err: lbJob.err || "" } : { status: "none", rows: [] });
+async function lbBestLoop(job) {
+  try {
+    const ctx = { S: {}, btcBy: new Map() }; for (const c of XS_COINS) ctx.S[c] = samplesWith(c) || [];
+    const keys = Object.keys(LB_G), radix = keys.map((k) => LB_G[k].length), N = radix.reduce((a, b) => a * b, 1), good = []; job.total = N;
+    for (let i0 = 0; i0 < N && job.status === "running"; i0++) {
+      let i = i0; const q = { mfee: job.mfee, bet: job.bet, coins: job.coins.join(",") }; for (let a = 0; a < keys.length; a++) { const v = LB_G[keys[a]][i % radix[a]]; i = Math.floor(i / radix[a]); if (keys[a] === "band") { q.pmin = v[0]; q.pmax = v[1]; } else q[keys[a]] = v; }
+      job.done++; if (+q.e2 >= +q.e1) continue;
+      const r = xsRun(q, "limit", ctx), y = r.wins[3]; job.tested++;
+      if (y.bets >= 300 && r.olderN >= 100 && r.newerN >= 100 && r.olderHalfRoi != null && r.newerHalfRoi != null) {
+        if (r.olderHalfRoi > 0) { job.olderPos++; if (r.newerHalfRoi > 0) job.bothPos++; }
+        good.push({ q: { e1: q.e1, e2: q.e2, side: q.side, pmin: q.pmin, pmax: q.pmax, off: q.off, thru: q.thru, gap: q.gap }, bets: y.bets, fill: y.fillPct, win: y.win, roi: y.roi, usd: y.usd, older: r.olderHalfRoi, newer: r.newerHalfRoi, olderN: r.olderN, newerN: r.newerN });
+        good.sort((a, b) => b.older - a.older); if (good.length > 8) good.length = 8; job.rows = good;
+      }
+      if (job.tested % 5 === 0) { await new Promise((r2) => setTimeout(r2, 25)); try { fs.writeFileSync(LB_BEST_FILE(), JSON.stringify(job)); } catch {} }
+    }
+    if (job.status === "running") job.status = "done";
+  } catch (e) { job.status = "error"; job.err = String(e.message || e).slice(0, 200); }
+  job.finished = Date.now(); try { fs.writeFileSync(LB_BEST_FILE(), JSON.stringify(job)); } catch {}
+}
+app.post("/api/admin/xs/limit/best", users.requireOwner, wrap(async (req, res) => {
+  const b = req.body || {}; if (lbJob && lbJob.status === "running") return res.json(lbView());
+  const coins = String(b.coins || "").split(",").filter((c) => XS_COINS.includes(c)); if (!coins.length) throw new Error("Pick at least one coin.");
+  lbJob = { status: "running", started: Date.now(), coins, mfee: xsNum(b.mfee, 25, 0, 100), bet: 10, done: 0, total: 0, tested: 0, olderPos: 0, bothPos: 0, rows: [] }; lbBestLoop(lbJob); res.json(lbView());
+}));
+app.post("/api/admin/xs/limit/best/stop", users.requireOwner, wrap(async (_req, res) => { if (lbJob && lbJob.status === "running") lbJob.status = "stopped"; res.json(lbView()); }));
+app.get("/api/admin/xs/limit/best", users.requireOwner, wrap(async (_req, res) => res.json(lbView())));
 // ---- Second-by-second recorder: once a second, every coin's current 15-minute market (yes/no ask) and spot price go to a daily file. Read-only study data; it never trades.
 const TICK_DIR = () => path.join(process.env.DATA_DIR || "./data", "ticks");
 let tickLast = 0, tickBuf = [], tickSeen = new Map(), tickBytes = null, tickFlushAt = 0, tickOk = true;
