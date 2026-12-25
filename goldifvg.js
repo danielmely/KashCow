@@ -19,8 +19,9 @@ export function sessionOpens(fromSec, toSec) {
 // 1-minute candles [{t,o,h,l,c}] sorted by t  ->  15-minute bars (a bar needs at least 12 of its 15 minutes)
 export function bars15(c1) {
   const out = []; let cur = null;
-  for (const x of c1) { const b = Math.floor(x.t / 900) * 900; if (!cur || cur.t !== b) { if (cur && cur.n >= 12) out.push(cur); cur = { t: b, o: x.o, h: x.h, l: x.l, c: x.c, n: 0 }; } cur.h = Math.max(cur.h, x.h); cur.l = Math.min(cur.l, x.l); cur.c = x.c; cur.n++; }
-  if (cur && cur.n >= 12) out.push(cur);
+  const push = (b) => { const p = out[out.length - 1]; if (p) for (let t = p.t + 900; t < b.t && t < p.t + 900 * 8; t += 900) out.push({ t, o: p.c, h: p.c, l: p.c, c: p.c, n: 0 }); out.push(b); }; // up to 2 hours of quiet slots are filled flat; longer is a real gap
+  for (const x of c1) { const b = Math.floor(x.t / 900) * 900; if (!cur || cur.t !== b) { if (cur) push(cur); cur = { t: b, o: x.o, h: x.h, l: x.l, c: x.c, n: 0 }; } cur.h = Math.max(cur.h, x.h); cur.l = Math.min(cur.l, x.l); cur.c = x.c; cur.n++; }
+  if (cur) push(cur);
   return out;
 }
 

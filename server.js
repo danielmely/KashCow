@@ -1540,7 +1540,7 @@ async function bookReport() {
   await Promise.all([0, 1, 2, 3].map(async () => { while (idx < tickers.length) { const t = tickers[idx++]; for (let tr = 0; tr < 2 && !res[t]; tr++) { try { const j = await getJson(BASE + "/markets/" + encodeURIComponent(t)), r = j.market && j.market.result; if (r === "yes" || r === "no") res[t] = r; } catch {} await new Promise((x) => setTimeout(x, 150)); } } }));
   const t0 = Math.min(...rows.map((r) => r.t)), t1 = Math.max(...rows.map((r) => r.t)), mid = (t0 + t1) / 2, r1 = (x) => Math.round(x * 10) / 10;
   console.log("BOOK-REPORT-COVERAGE " + JSON.stringify({ files: files.length, snapshots: rows.length, markets: tickers.length, resolved: Object.keys(res).length, days: rows.length ? Math.round((t1 - t0) / 864) / 100 : 0 }));
-  const use = rows.filter((r) => res[r.tkr] && r.ybs != null && r.nbs != null && r.ybs + r.nbs > 0 && r.yb != null && r.ya != null).map((r) => ({ ...r, imb: (r.ybs - r.nbs) / (r.ybs + r.nbs), yes: res[r.tkr] === "yes", m: (r.yb + r.ya) / 2 * 100, half: r.t < mid ? "o" : "n" }));
+  const use = rows.filter((r) => res[r.tkr] && r.ybs != null && r.yas != null && r.ybs + r.yas > 0 && r.yb != null && r.ya != null).map((r) => ({ ...r, imb: (r.ybs - r.yas) / (r.ybs + r.yas), yes: res[r.tkr] === "yes", m: (r.yb + r.ya) / 2 * 100, half: r.t < mid ? "o" : "n" }));
   const BK = [[-1.01, -0.5], [-0.5, -0.15], [-0.15, 0.15], [0.15, 0.5], [0.5, 1.01]];
   for (const B of [600, 300, 120]) for (const [lo, hi] of BK) { const a = use.filter((r) => r.B === B && r.imb >= lo && r.imb < hi); if (a.length < 5) continue;
     console.log("BOOK-REPORT-CAL " + JSON.stringify({ secsLeft: B, imb: lo.toFixed(2) + ".." + hi.toFixed(2), n: a.length, actualYes: r1(a.filter((r) => r.yes).length / a.length * 100), midYes: r1(a.reduce((x, r) => x + r.m, 0) / a.length) })); }
@@ -1559,8 +1559,8 @@ app.post("/api/admin/goldifvg/run", users.requireOwner, wrap(async (req, res) =>
 app.get("/api/admin/goldifvg", users.requireOwner, wrap(async (_req, res) => { const gs = await import("./goldifvg.js"); res.json({ running: goldRun, last: gs.lastStudy() }); }));
 // One-time runs of the two read-only studies (flag files stop repeats): the gold rules study, then the order-book study.
 { const flag = (n) => path.join(process.env.DATA_DIR || "./data", n), t = setTimeout(async () => { try {
-  if (!fs.existsSync(flag("goldifvg-v1.done"))) { fs.writeFileSync(flag("goldifvg-v1.done"), "1"); goldRun = true; try { const gs = await import("./goldifvg.js"); await gs.goldStudy(180); } finally { goldRun = false; } }
-  if (!fs.existsSync(flag("bookreport-v1.done"))) { fs.writeFileSync(flag("bookreport-v1.done"), "1"); await bookReport(); }
+  if (!fs.existsSync(flag("goldifvg-v2.done"))) { fs.writeFileSync(flag("goldifvg-v2.done"), "1"); goldRun = true; try { const gs = await import("./goldifvg.js"); await gs.goldStudy(180); } finally { goldRun = false; } }
+  if (!fs.existsSync(flag("bookreport-v2.done"))) { fs.writeFileSync(flag("bookreport-v2.done"), "1"); await bookReport(); }
 } catch (e) { console.log("STUDIES failed " + e.message); } }, 240000); if (t.unref) t.unref(); }
 // Cross-market gap: the 15-minute market against the hourly price ladder that closes at the same moment.
 const XM_SERIES = [["BTC", "KXBTC15M", "KXBTC"], ["ETH", "KXETH15M", "KXETH"]];

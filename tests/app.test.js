@@ -722,5 +722,7 @@ test("gold IFVG study: a bull gap closed below it sells, stops and 1:1 targets r
   const tg = g.sessionTrade(bars, c1, open, { stop: "gapFar" }); assert.equal(tg.stop, 102); assert.ok(Math.abs(tg.risk - 1.2) < 1e-9);
   assert.equal(g.sessionTrade(bars, c1, open, { stop: "swing", minGap: 5 }), null, "a gap smaller than the minimum is ignored");
   const s = g.stats([t], 0.4); assert.ok(Math.abs(s.avgNetR - (1 - 0.4 / 4.2)) < 0.011 && s.n === 1 && s.tpPct === 100);
+  const sparse = c1.filter((x, i) => i % 5 === 0 || x.h !== x.l); assert.ok(g.bars15(sparse).length >= 6, "bars with few trades still count");
+  const gap = c1.filter((x) => x.t < open + 15 * 60 || x.t >= open + 45 * 60); assert.equal(g.bars15(gap).length, 6, "a quiet 15-minute slot is filled flat, not a hole");
   const r = g.runStudy(c1); assert.equal(r.variants.length, 6);
 });
