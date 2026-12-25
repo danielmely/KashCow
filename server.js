@@ -1479,6 +1479,26 @@ try { xsJob = JSON.parse(fs.readFileSync(XS_JOB_FILE(), "utf8")); } catch {}
     console.log("LIMITSWEEP done");
   } catch (e) { console.log("LIMITSWEEP failed " + e.message); }
 }, 150000); if (t.unref) t.unref(); }
+// Commodities mode (admin only): live Kalshi commodity markets, 15-minute and hourly.
+const COMM = [["GOLD", "Gold", "🥇"]]; // gold only, for now
+let commCache = { t: 0, j: null };
+const commCents = (d) => (d == null || d === "" ? null : Math.round(Number(d) * 100));
+async function commLoad() {
+  const get = async (series, n) => { for (let i = 0; i < 2; i++) { try { return (await getJson(`${BASE}/markets?series_ticker=${series}&status=open&limit=${n}`)).markets || []; } catch { await new Promise((r) => setTimeout(r, 400)); } } return null; };
+  const items = await Promise.all(COMM.map(async ([k, name, icon]) => {
+    const [m15, mh, md] = await Promise.all([get("KX" + k + "15M", 5), get("KX" + k + "H", 200), get("KX" + k + "D", 200)]);
+    const m = (m15 || []).sort((a, b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0];
+    let hr = null;
+    if (mh && mh.length) { const t0 = Math.min(...mh.map((x) => Date.parse(x.close_time))); const grp = mh.filter((x) => Date.parse(x.close_time) === t0); const mid = grp.map((x) => ({ x, a: commCents(x.yes_ask_dollars), b: commCents(x.yes_bid_dollars) })).filter((o) => o.a != null && o.b != null && o.a < 100 && o.b > 0).sort((p, q) => Math.abs((p.a + p.b) / 2 - 50) - Math.abs((q.a + q.b) / 2 - 50))[0]; hr = { close: grp[0].close_time, strikes: grp.length, target: mid ? mid.x.floor_strike : null, yesBid: mid ? mid.b : null, yesAsk: mid ? mid.a : null }; }
+    let dl = null;
+    if (md && md.length) { const t0 = Math.min(...md.map((x) => Date.parse(x.close_time))); const grp = md.filter((x) => Date.parse(x.close_time) === t0); const mid = grp.map((x) => ({ x, a: commCents(x.yes_ask_dollars), b: commCents(x.yes_bid_dollars) })).filter((o) => o.a != null && o.b != null && o.a < 100 && o.b > 0).sort((p, q) => Math.abs((p.a + p.b) / 2 - 50) - Math.abs((q.a + q.b) / 2 - 50))[0]; dl = { close: grp[0].close_time, strikes: grp.length, target: mid ? mid.x.floor_strike : null, yesBid: mid ? mid.b : null, yesAsk: mid ? mid.a : null }; }
+    return { key: k, name, icon, open: !!m, daily: dl, ticker: m && m.ticker, target: m && m.floor_strike, yesBid: m ? commCents(m.yes_bid_dollars) : null, yesAsk: m ? commCents(m.yes_ask_dollars) : null, close: m && m.close_time, vol: m ? Number(m.volume_fp || 0) : 0, hourly: hr, err: m15 === null };
+  }));
+  return { now: Date.now(), items };
+}
+app.get("/api/commodities", users.requireOwner, async (_req, res) => {
+  try { if (!commCache.j || Date.now() - commCache.t > 8000) commCache = { t: Date.now(), j: await commLoad() }; res.json(commCache.j); } catch (e) { res.status(502).json({ error: "Could not load commodity markets." }); }
+});
 // ---- Limit bot back test page: "Find best combo". Background search over resting-limit rules for the coins and fee picked on the page, chosen on the older half of the saved days and shown with the newer half as the proof. Read-only; it places no orders.
 const LB_BEST_FILE = () => path.join(process.env.DATA_DIR || "./data", "limit-best.json");
 let lbJob = null; try { lbJob = JSON.parse(fs.readFileSync(LB_BEST_FILE(), "utf8")); if (lbJob && lbJob.status === "running") lbJob.status = "stopped"; } catch {}
