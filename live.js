@@ -425,12 +425,15 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
       for (const x of r.market_positions || []) rows.push(x);
       cur = r.cursor || ""; if (!cur || !(r.market_positions || []).length) break;
     }
+    allRowsCache = rows; // every market the account has traded, kept before the bot filter so manual commodity trades can be totalled
     if (botTickers) { const tk = botTickers(); rows = rows.filter((r) => tk.has(r.ticker)); } // only markets the bot itself bought into; manual Kalshi trades are ignored
     const v = sumPnl(rows, now()); pnlCache = { t: now(), v }; rowsCache = rows;
     ddPairs = rows.map((r) => [Date.parse(r.last_updated_ts || r.settled_time), (Number(r.realized_pnl_dollars) || 0) - (Number(r.fees_paid_dollars) || 0)]).filter((x) => Number.isFinite(x[0]));
     return v;
   }
   let rowsCache = null, ddPairs = [];
+  let allRowsCache = null;
+  async function dayByPrefix(prefixes, maxAge = 40000) { await pnl(maxAge); const rows = (allRowsCache || []).filter((r) => prefixes.some((p) => String(r.ticker || "").startsWith(p))); return sumPnl(rows, now()).day; } // today's realized P&L on markets whose ticker starts with any prefix
   async function settled() { await pnl(); return rowsCache || []; } // every market the account has traded, with realized P&L and fees
-  return { setDayStop(on) { S.dayStop = on ? dayKey(now()) : ""; save(); }, onEntry, marketNow, sellOut, setCopy(v) { S.copyOn = !!v; save(); }, config, arm, kill, view, disarm, pnl, settled, endAfter, tick, warm, flipCheck, openCents: () => (snapCache ? snapCache.snap.open : 0), state: S };
+  return { setDayStop(on) { S.dayStop = on ? dayKey(now()) : ""; save(); }, onEntry, marketNow, sellOut, setCopy(v) { S.copyOn = !!v; save(); }, config, arm, kill, view, disarm, pnl, dayByPrefix, settled, endAfter, tick, warm, flipCheck, openCents: () => (snapCache ? snapCache.snap.open : 0), state: S };
 }
