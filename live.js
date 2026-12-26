@@ -433,7 +433,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
   }
   let rowsCache = null, ddPairs = [];
   let allRowsCache = null;
-  async function dayByPrefix(prefixes, maxAge = 40000) { await pnl(maxAge); const rows = (allRowsCache || []).filter((r) => prefixes.some((p) => String(r.ticker || "").startsWith(p))); return sumPnl(rows, now()).day; } // today's realized P&L on markets whose ticker starts with any prefix
+  async function dayByPrefix(prefixes, maxAge = 40000) { await pnl(maxAge); const has = (r) => prefixes.some((p) => String(r.ticker || "").startsWith(p)); return { all: sumPnl((allRowsCache || []).filter(has), now()).day, bot: sumPnl((rowsCache || []).filter(has), now()).day }; } // today's realized P&L on markets whose ticker starts with any prefix: all of the account's trades, and the part the bots made
   async function settled() { await pnl(); return rowsCache || []; } // every market the account has traded, with realized P&L and fees
   return { setDayStop(on) { S.dayStop = on ? dayKey(now()) : ""; save(); }, onEntry, marketNow, sellOut, setCopy(v) { S.copyOn = !!v; save(); }, config, arm, kill, view, disarm, pnl, dayByPrefix, settled, endAfter, tick, warm, flipCheck, openCents: () => (snapCache ? snapCache.snap.open : 0), state: S };
 }
