@@ -574,12 +574,12 @@ async function pythSpot(f) {
       if (id) { const j = await pythFetch("https://pyth.dourolabs.app/hermes/v2/updates/price/latest?parsed=true&ids[]=" + id), p = j && j.parsed && j.parsed[0] && j.parsed[0].price; if (p) return Number(p.price) * Math.pow(10, Number(p.expo)); }
     } catch {}
   }
-  const st = hist.PROXY[f.product]; if (!st) return 0;
+  const st = hist.PROXY[f.product]; if (!st || st.startsWith("kraken:")) return 0; // silver's stand-in is only used for history downloads
   const j = await getJson("https://api.exchange.coinbase.com/products/" + st + "/ticker"), v = Number(j.price);
   return v > 0 ? v * (hist.proxyInfo.ratio || 1) : 0;
 }
 async function pythCloses(symbol) {
-  const st = hist.PROXY[symbol]; if (!st) return [];
+  const st = hist.PROXY[symbol]; if (!st || st.startsWith("kraken:")) return [];
   const rows = await getJson("https://api.exchange.coinbase.com/products/" + st + "/candles?granularity=60");
   return (Array.isArray(rows) ? rows : []).map((x) => x[4]).filter((x) => x > 0).reverse();
 }

@@ -726,3 +726,16 @@ test("gold IFVG study: a bull gap closed below it sells, stops and 1:1 targets r
   const gap = c1.filter((x) => x.t < open + 15 * 60 || x.t >= open + 45 * 60); assert.equal(g.bars15(gap).length, 6, "a quiet 15-minute slot is filled flat, not a hole");
   const r = g.runStudy(c1); assert.equal(r.variants.length, 6);
 });
+
+test("silver history comes from the Kraken candles, is paged, and never touches gold's price ratio", async () => {
+  const h = await import("../history.js");
+  assert.equal(h.priceSourceOk("SILVER"), true, "silver has a free source now");
+  const calls = [], real = h.feeds.getJson;
+  h.feeds.getJson = async (u) => { calls.push(u); const from = Number(/from=(\d+)/.exec(u)[1]); return { candles: [0, 1, 2].map((i) => ({ time: (from + i * 60) * 1000, close: String(50 + i) })), more_candles: true }; };
+  try {
+    const goldBefore = h.proxyInfo.ratio, m = await h.fetchPythMinutes(1700000000, 1700000000 + 600, "Metal.XAG/USD", null, []);
+    assert.ok(calls.every((u) => u.startsWith("https://futures.kraken.com/api/charts/v1/spot/PF_XAGUSD/1m?from=")), "reads the Kraken spot candles");
+    assert.ok(m.size >= 6, "pages forward and fills quiet minutes: " + m.size);
+    assert.equal(h.proxyInfo.ratio, goldBefore, "gold's ratio is untouched");
+  } finally { h.feeds.getJson = real; }
+});

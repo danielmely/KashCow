@@ -58,10 +58,13 @@ export function buildPath(candles, closeSec) {
 //  - with PYTH_API_KEY set, history comes from Pyth Pro (the exact settlement source);
 //  - without a key, gold uses a free stand-in (PAXG-USD, the Paxos gold token, 1-minute candles from Coinbase), scaled to Pyth's price using Kalshi's own settled markets
 //    (each market's target is the Pyth price at the start of its window, so it is the exact Pyth price at the previous market's close). It never needs a key, so it cannot stall.
-export const PROXY = { "Metal.XAU/USD": "PAXG-USD" }; // symbol -> free stand-in product on Coinbase
+export const PROXY = { "Metal.XAU/USD": "PAXG-USD", "Metal.XAG/USD": "kraken:PF_XAGUSD" }; // symbol -> free stand-in product on Coinbase
 export const proxyInfo = { ratio: 1, n: 0, at: 0, src: "" }; // Pyth price / stand-in price, learned from settled markets
 const PRFILE = path.join(process.env.DATA_DIR || "./data", "proxy-ratio.json");
 try { const j = JSON.parse(fs.readFileSync(PRFILE, "utf8")); if (j && j.ratio > 0.97 && j.ratio < 1.03) Object.assign(proxyInfo, j); } catch {}
+export const proxyInfoXAG = { ratio: 1, n: 0, at: 0, src: "" }; // the same for silver, kept apart so it never overwrites gold's
+const PRFILE_XAG = path.join(process.env.DATA_DIR || "./data", "proxy-ratio-xag.json");
+try { const j = JSON.parse(fs.readFileSync(PRFILE_XAG, "utf8")); if (j && j.ratio > 0.97 && j.ratio < 1.03) Object.assign(proxyInfoXAG, j); } catch {}
 const pythKey = () => process.env.PYTH_API_KEY || "";
 async function fetchProMinutes(fromSec, toSec, symbol, key, stop) {
   const map = new Map(), step = 720 * 60; let bad = 0, ok = 0;
@@ -83,29 +86,46 @@ function fillGaps(map, fromSec, toSec, maxGap = 1800) {
   }
 }
 // Scale the stand-in to Pyth: the reference for a market's close is its own settle value, else the next window's target (= Pyth price at that boundary).
-function calibrate(map, refs, tag) {
+function calibrate(map, refs, tag, info = proxyInfo, file = PRFILE) {
   const tgAt = new Map(); for (const r of refs || []) if (r && r.tg > 0) tgAt.set(r.close, r.tg);
   const q = [];
   for (const r of refs || []) { const ref = r.ex > 0 ? r.ex : tgAt.get(r.close + 900); const v = map.get(Math.floor(r.close / 60) * 60 - 60); if (ref > 0 && v > 0) q.push(ref / v); }
-  if (q.length < 8) { if (proxyInfo.n > 0) { for (const [k, v] of map) map.set(k, v * proxyInfo.ratio); return true; } return false; } // too few consecutive markets here: reuse the last measured ratio
+  if (q.length < 8) { if (info.n > 0) { for (const [k, v] of map) map.set(k, v * info.ratio); return true; } return false; } // too few consecutive markets here: reuse the last measured ratio
   q.sort((x, y) => x - y); const med = q[q.length >> 1], lo = q[Math.floor(q.length * 0.1)], hi = q[Math.floor(q.length * 0.9)];
   if (!(med > 0.97 && med < 1.03) || hi - lo > 0.02) { state.warn = tag + " price check failed (ratio " + med.toFixed(4) + ", spread " + (hi - lo).toFixed(4) + "); using unscaled stand-in"; return false; }
   for (const [k, v] of map) map.set(k, v * med);
-  Object.assign(proxyInfo, { ratio: med, n: q.length, at: Date.now(), src: tag });
-  try { fs.mkdirSync(path.dirname(PRFILE), { recursive: true }); fs.writeFileSync(PRFILE, JSON.stringify(proxyInfo)); } catch {}
+  Object.assign(info, { ratio: med, n: q.length, at: Date.now(), src: tag });
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(info)); } catch {}
   console.log("PROXY-CALIBRATED", tag, "ratio", med.toFixed(5), "from", q.length, "markets");
   return true;
 }
 export const priceSourceOk = (a) => { const p = ((COINS[a] || {}).product) || ""; return !/^(Metal|Commodities)\./.test(p) || !!pythKey() || !!PROXY[p]; };
+// Kraken Futures public chart candles (no key): 1-minute closes of a perpetual, keyed by candle start (sec) like the Coinbase reader.
+export async function fetchKrakenMinutes(fromSec, toSec, symbol, stop = null) {
+  const map = new Map(); let bad = 0, cur = Math.floor(fromSec / 60) * 60, guard = 0;
+  for (const tick of ["spot", "trade"]) {
+    cur = Math.floor(fromSec / 60) * 60; guard = 0;
+    while (cur < toSec && guard++ < 400) {
+      if (stop && stop()) { map.cancelled = true; return map; }
+      const u = "https://futures.kraken.com/api/charts/v1/" + tick + "/" + symbol + "/1m?from=" + cur + "&to=" + Math.min(cur + 1200 * 60, Math.ceil(toSec / 60) * 60);
+      let j; try { j = await feeds.getJson(u); } catch (e) { state.warn = "Silver history: " + String(e.message || e).slice(0, 120); if (++bad >= 3) break; continue; }
+      const c = (j && Array.isArray(j.candles)) ? j.candles : []; let last = 0;
+      for (const x of c) { const t = Math.floor(Number(x.time) / 1000 / 60) * 60, v = Number(x.close); if (v > 0 && t > 0) { map.set(t, v); if (t > last) last = t; } }
+      cur = last > cur ? last + 60 : Math.min(cur + 1200 * 60, Math.ceil(toSec / 60) * 60);
+    }
+    if (map.size) break; // the spot index had data; only fall back to trades when it had none
+  }
+  return map;
+}
 export async function fetchPythMinutes(fromSec, toSec, symbol, stop = null, refs = null) {
   const key = pythKey();
   if (key) { const m = await fetchProMinutes(fromSec, toSec, symbol, key, stop); if (m.cancelled || m.size) return m; }
   const stand = PROXY[symbol];
   if (!stand) { state.warn = "No free price source for " + symbol + ". Add a Pyth API key (PYTH_API_KEY) on the server to download it."; return new Map(); }
-  const map = await fetchBtcMinutes(fromSec, toSec, stand, stop); // Coinbase candles
+  const kr = stand.startsWith("kraken:"), map = kr ? await fetchKrakenMinutes(fromSec, toSec, stand.slice(7), stop) : await fetchBtcMinutes(fromSec, toSec, stand, stop); // Kraken Futures or Coinbase candles
   if (map.cancelled) return map;
   fillGaps(map, fromSec, toSec);
-  calibrate(map, refs, stand);
+  if (kr) calibrate(map, refs, stand, proxyInfoXAG, PRFILE_XAG); else calibrate(map, refs, stand);
   return map;
 }
 export async function fetchBtcMinutes(fromSec, toSec, product = "BTC-USD", stop = null, refs = null) {
