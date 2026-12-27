@@ -742,3 +742,13 @@ test("silver history comes from the Kraken candles, is paged, and never touches 
     assert.ok(calls.some((u) => u.includes("/PF_WTIOILUSD/1m")) && calls.some((u) => u.includes("/PF_BRENTOILUSD/1m")), "oil reads the Kraken oil perpetuals");
   } finally { h.feeds.getJson = real; }
 });
+
+test("a 15-minute bet counts as settling once its market has closed, in winter and summer time", async () => {
+  const { marketClosed } = await import("../live.js"), z = (s) => Date.parse(s);
+  assert.equal(marketClosed("KXBTC15M-26DEC270700-00", z("2026-12-27T11:59:00Z")), false, "still open before 7:00 AM EST");
+  assert.equal(marketClosed("KXBTC15M-26DEC270700-00", z("2026-12-27T12:00:30Z")), true, "closed just after");
+  assert.equal(marketClosed("KXETH15M-26JUL011200-00", z("2026-07-01T15:59:00Z")), false, "summer: 12:00 PM EDT is 16:00Z");
+  assert.equal(marketClosed("KXETH15M-26JUL011200-00", z("2026-07-01T16:01:00Z")), true);
+  assert.equal(marketClosed("KXBTC15M-26DEC270700-00", z("2026-12-27T16:00:00Z")), false, "a stuck old row stops counting");
+  assert.equal(marketClosed("KXHIGHNY-26DEC27-B40", z("2026-12-28T12:00:00Z")), false, "other markets are never called settling");
+});

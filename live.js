@@ -11,6 +11,15 @@ const dayKey = (now) => new Date(now - 5 * 3600 * 1000).toISOString().slice(0, 1
 const fresh = () => ({ v: 1, armed: false, botId: null, botIds: [], perBetCap: 2, dailyLossLimit: 0, maxOpen: 10, day: null, orders: [], events: [] });
 // Profit/loss: Kalshi's own locked-in result per market (it already accounts for contracts sold before settlement), minus fees, dated by the market's last update.
 // Periods run to now, in US Eastern (standard-time) days: Day = today, 7D/30D/Year = rolling windows.
+// A 15-minute market ticker ends in its close time in Eastern, e.g. KXBTC15M-26DEC270700-00 closes at 7:00 AM ET on Dec 27 2026. True once that moment has passed (and is under 3 hours ago, so an old stuck row never counts).
+export function marketClosed(ticker, nowMs) {
+  const m = /^[A-Z0-9]+15M-(\d{2})([A-Z]{3})(\d{2})(\d{2})(\d{2})/.exec(String(ticker || "")); if (!m) return false;
+  const mon = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"].indexOf(m[2]); if (mon < 0) return false;
+  const guess = Date.UTC(2000 + Number(m[1]), mon, Number(m[3]), Number(m[4]), Number(m[5])); // the wall-clock time read as if it were UTC
+  const et = (t) => { const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(new Date(t)).map((x) => [x.type, x.value])); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute); };
+  const close = guess + (guess - et(guess)); // shift by the Eastern offset on that date
+  return nowMs >= close && nowMs - close < 3 * 3600000;
+}
 export function sumPnl(positions, nowMs) {
   const D = 86400000, start = Math.floor((nowMs - 5 * 3600000) / D) * D + 5 * 3600000; // today 00:00 Eastern
   const wd = (Math.floor((nowMs - 5 * 3600000) / D) + 4) % 7, wkStart = start - ((wd + 6) % 7) * D; // this Monday 00:00 Eastern: the calendar week resets each Monday
@@ -95,8 +104,9 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
     const [bal, pos] = await Promise.all([api.get("/portfolio/balance"), api.get("/portfolio/positions?limit=200&count_filter=position").catch(() => ({ market_positions: [] }))]); // both at once
     const balance = Number.isFinite(Number(bal.balance)) ? Number(bal.balance) : cents(bal.balance_dollars);
     const own = mine(); // only the markets this app itself bought into count; trades made outside KashCow are ignored
-    const open = ((pos && pos.market_positions) || []).filter((p) => !own || own.has(p.ticker)).reduce((a, p) => a + (Number.isFinite(Number(p.market_exposure)) ? Number(p.market_exposure) : cents(p.market_exposure_dollars)), 0);
-    return { balance, open, equity: balance + open, raw: bal }; // all in cents
+    const rows = ((pos && pos.market_positions) || []).filter((p) => !own || own.has(p.ticker)), cost = (p) => (Number.isFinite(Number(p.market_exposure)) ? Number(p.market_exposure) : cents(p.market_exposure_dollars));
+    const open = rows.reduce((a, p) => a + cost(p), 0), closed = rows.filter((p) => cost(p) > 0 && marketClosed(p.ticker, now())).length; // closed: the 15-minute market is over but Kalshi has not settled it yet
+    return { balance, open, equity: balance + open, raw: bal, settling: closed > 0 && closed === rows.filter((p) => cost(p) > 0).length }; // all in cents; settling = every open bet is waiting to be settled
   }
   async function dayLoss(snap) {
     const k = dayKey(now());
@@ -405,7 +415,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
   }
   async function view() {
     const o = { skip98: !!S.skip98, half91: !!S.half91, dayStopped: !!(S.dayStop && S.dayStop === dayKey(now())), flipGuard: S.flipGuard || 0, maxSell: !!S.maxSell, profitOn: !!S.profitOn, profitGoal: S.profitGoal || 0, copyOn: !!S.copyOn, sizing: S.sizing || "", mgMult: S.mgMult || 2, mgMax: S.mgMax || 4, kFrac: S.kFrac || 0.25, armed: S.armed, botId: S.botId, botIds: S.botIds, endAfter: !!S.endAfter, stopNote: S.stopNote || null, perBetCap: S.perBetCap, slip: clamp(S.slip, 0, 25, 2), needEdge: !!S.needEdge, maxPxOn: S.maxPx > 0, adaptive: !!S.adaptive, ddPause: !!S.ddPause, ddPaused: !!S.ddPause && !!S.ddPaused, ddNow: S.ddPause ? (S.ddNow ?? null) : null, adaptMult: S.adaptive ? (S.adaptMult || 1) : 1, pxSkips: S.pxSkips || 0, skipCoins: S.skipCoins || [], skipHours: S.skipHours || [], missStats: S.mstat || null, depthCap: S.depthCap !== false, depthTrims: S.depthTrims || 0, slipSkips: S.slipSkips || 0, slipReal: S.slipStat && S.slipStat.n ? { n: S.slipStat.n, avg: +(S.slipStat.sum / S.slipStat.n).toFixed(2), by: Object.fromEntries(Object.entries(S.slipStat.by).map(([k, v]) => [k, { n: v.n, avg: +(v.sum / v.n).toFixed(2) }])) } : null, dailyLossLimit: S.dailyLossLimit, maxOpen: S.maxOpen, hard: HARD, keySet: !!getKeySet(), orders: S.orders.slice(0, 20), openTrades: S.orders.filter((x) => x.filled > 0 && x.close && x.close > now() - 20000).slice(0, 6).map((x) => ({ ticker: x.ticker, side: x.side, bot: x.bot, filled: x.filled, cost: x.cost, close: x.close })), events: S.events.slice(0, 60), balance: null, openCost: null, todayPnl: null };
-    if (o.keySet) try { const { snap, stale } = await cachedSnapshot(); if (stale) o.stale = true; o.balance = snap.balance / 100; o.openCost = snap.open / 100; if (S.day && S.day.key === dayKey(now())) o.todayPnl = (snap.equity - S.day.equity0) / 100; } catch (e) { o.error = String(e.message || e).slice(0, 140); }
+    if (o.keySet) try { const { snap, stale } = await cachedSnapshot(); if (stale) o.stale = true; o.balance = snap.balance / 100; o.openCost = snap.open / 100; o.settling = !!snap.settling; if (S.day && S.day.key === dayKey(now())) o.todayPnl = (snap.equity - S.day.equity0) / 100; } catch (e) { o.error = String(e.message || e).slice(0, 140); }
     if (o.keySet && !o.error) { try { const p = await pnl(); if (p && Number.isFinite(p.day)) o.todayPnl = p.day; } catch {} } // Today = what settled today, the same number the menu shows
     if (o.keySet && !o.error && rowsCache) { // the five most recent bets that finished today (US Eastern day), newest first
       const D = 86400000, n0 = now(), d0 = Math.floor((n0 - 5 * 3600000) / D) * D + 5 * 3600000, f = (x) => { const v = Number(x); return Number.isFinite(v) ? v : 0; };
