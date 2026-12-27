@@ -2227,7 +2227,7 @@ async function lswJob(uid, mode = "crypto") {
     lswRun.done++; if (lswRun.done % 3 === 0) await new Promise((r) => setImmediate(r));
   }
   rows.sort((p, q) => q.score - p.score);
-  lswResM[mode] = { at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), tested: lswRun.done, perBet: per, found: rows.length, diag, near: near.sort((p2, q2) => q2.y - p2.y).slice(0, 6), rows: (() => { const pick = new Set(); const top = (f) => rows.slice().sort(f).slice(0, 30).forEach((r) => pick.add(r)); top((a, b) => b.score - a.score); top((a, b) => b.d365.win - a.d365.win); top((a, b) => b.est30 - a.est30); top((a, b) => a.d365.dd - b.d365.dd); return [...pick].sort((a, b) => b.score - a.score).map((r, i) => ({ id: i, ...r })); })(), note: lswRun.note };
+  lswResM[mode] = { at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), tested: lswRun.done, perBet: per, found: rows.length, diag, near: (() => { const by = {}; for (const n of near.sort((p2, q2) => q2.y - p2.y)) (by[n.coin] = by[n.coin] || []).push(n); return Object.values(by).flatMap((l) => l.slice(0, 10)).sort((p2, q2) => q2.y - p2.y); })(), rows: (() => { const pick = new Set(); const top = (f) => rows.slice().sort(f).slice(0, 30).forEach((r) => pick.add(r)); top((a, b) => b.score - a.score); top((a, b) => b.d365.win - a.d365.win); top((a, b) => b.est30 - a.est30); top((a, b) => a.d365.dd - b.d365.dd); return [...pick].sort((a, b) => b.score - a.score).map((r, i) => ({ id: i, ...r })); })(), note: lswRun.note };
   try { fs.writeFileSync(LSW_FILES[mode], JSON.stringify(lswResM[mode])); } catch {}
   lswRun.running = false;
 }
