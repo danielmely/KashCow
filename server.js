@@ -144,7 +144,7 @@ async function crypto15Loop() {
   }
 }
 // ---- Charts page: the three live Kalshi crypto 15-minute markets (Bitcoin, Ethereum, Solana) ----
-const CHART_COINS = { BTC: "Bitcoin", ETH: "Ethereum", SOL: "Solana", XRP: "XRP", DOGE: "Dogecoin", BNB: "BNB", NEAR: "NEAR", GOLD: "Gold", SILVER: "Silver", WTI: "WTI Oil", BRENT: "Brent Oil", NATGAS: "Natural Gas", COPPER: "Copper", PLATINUM: "Platinum", PALLADIUM: "Palladium" };
+const CHART_COINS = { BTC: "Bitcoin", ETH: "Ethereum", SOL: "Solana", XRP: "XRP", DOGE: "Dogecoin", BNB: "BNB", NEAR: "NEAR", GOLD: "Gold", SILVER: "Silver", WTI: "WTI Oil", BRENT: "Brent Oil" };
 function chartData(coin, { trace = true, since = 65 * 60000 } = {}) {
   const now = Date.now();
   if (coin === "BTC") {
@@ -918,7 +918,7 @@ app.get("/api/admin/reddit", users.requireOwner, (_req, res) => res.json(REDDIT.
 import { runSweep } from "./sweep.js";
 let SWEEP = { running: false, p: 0, res: null, err: null };
 try { SWEEP.res = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR || "./data", "sweep.json"), "utf8")); } catch {}
-const COMM_SW = ["WTI", "BRENT", "NATGAS", "GOLD", "SILVER", "COPPER", "PLATINUM", "PALLADIUM"], swMode = (q) => (q === "comm" ? "comm" : "crypto");
+const COMM_SW = ["WTI", "BRENT", "GOLD", "SILVER"], swMode = (q) => (q === "comm" ? "comm" : "crypto");
 const STKW = { running: false, p: 0, res: null, err: null }; // the 15-minute streak test (own file, own button on the Streaks page)
 try { STKW.res = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR || "./data", "sweep-streak.json"), "utf8")); } catch {}
 const SWK = { crypto: SWEEP, comm: { running: false, p: 0, res: null, err: null } };
@@ -3099,7 +3099,7 @@ app.get("/api/account", (_req, res) => res.json({ ...account, keySet: !!(process
 app.get("/api/status", (_req, res) => res.json({ ...progress() }));
 app.get("/api/dl", (req, res) => { // everything that is downloading right now, for the bar at the top of the home page
   { const u = users.optUid(req); if (!u || !users.isOwner(u)) return res.json({ items: [] }); } // only the admin sees download progress
-  const items = [], st = hist.state, mode = String(req.query.mode || "crypto"), COMM_MODE = new Set([...COMM_ONLY, "GOLD", "SILVER"]);
+  const items = [], st = hist.state, mode = String(req.query.mode || "crypto"), COMM_MODE = new Set(["WTI", "BRENT", "GOLD", "SILVER"]);
   if (mode === "sports") { const q = sports.state; if (q.status === "running") items.push({ k: "sports", t: "Downloading the past year of sports results" + (q.phase ? " · " + q.phase : ""), p: q.total ? Math.min(1, (q.done + (q.sub || 0)) / q.total) : 0 }); return res.json({ items }); }
   if (mode !== "comm" && st.status === "running" && hist.getSamples().length < 150) items.push({ k: "learn", t: "Learning from past Kalshi markets", p: st.sampled ? Math.min(1, st.used / st.sampled) : 0 });
   for (const c of Object.keys(hist.COINS).filter((x) => (mode === "comm" ? COMM_MODE.has(x) : !COMM_ONLY.has(x)))) { const d = hist.deepInfoFor(c); if (d && d.status === "running" && d.total >= 300) items.push({ k: "hist:" + c, t: "Downloading " + hist.COINS[c].label + " price history", p: d.total ? Math.min(1, d.done / d.total) : 0 }); }
