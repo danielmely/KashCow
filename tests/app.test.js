@@ -737,5 +737,8 @@ test("silver history comes from the Kraken candles, is paged, and never touches 
     assert.ok(calls.every((u) => u.startsWith("https://futures.kraken.com/api/charts/v1/spot/PF_XAGUSD/1m?from=")), "reads the Kraken spot candles");
     assert.ok(m.size >= 6, "pages forward and fills quiet minutes: " + m.size);
     assert.equal(h.proxyInfo.ratio, goldBefore, "gold's ratio is untouched");
+    assert.equal(h.priceSourceOk("WTI") && h.priceSourceOk("BRENT"), true, "both oils have a free source");
+    calls.length = 0; await h.fetchPythMinutes(1700000000, 1700000000 + 300, "Commodities.Index.PYTHOIL/USD", null, []); await h.fetchPythMinutes(1700000000, 1700000000 + 300, "Commodities.Index.BRENT/USD", null, []);
+    assert.ok(calls.some((u) => u.includes("/PF_WTIOILUSD/1m")) && calls.some((u) => u.includes("/PF_BRENTOILUSD/1m")), "oil reads the Kraken oil perpetuals");
   } finally { h.feeds.getJson = real; }
 });

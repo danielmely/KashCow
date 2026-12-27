@@ -1480,13 +1480,13 @@ try { xsJob = JSON.parse(fs.readFileSync(XS_JOB_FILE(), "utf8")); } catch {}
   } catch (e) { console.log("LIMITSWEEP failed " + e.message); }
 }, 150000); if (t.unref) t.unref(); }
 // Commodities mode (admin only): live Kalshi commodity markets, 15-minute and hourly.
-const COMM = [["GOLD", "Gold", "🥇"], ["SILVER", "Silver", "🥈"]]; // gold and silver, for now
+const COMM = [["GOLD", "Gold", "🥇"], ["SILVER", "Silver", "🥈"], ["WTI", "WTI Oil", "🛢️", "KXWTI"], ["BRENT", "Brent Oil", "🛢️"]]; // gold, silver and the two oils; the 4th item is a daily series that does not follow the usual KX<coin>D name
 let commCache = { t: 0, j: null };
 const commCents = (d) => (d == null || d === "" ? null : Math.round(Number(d) * 100));
 async function commLoad() {
   const get = async (series, n) => { for (let i = 0; i < 2; i++) { try { return (await getJson(`${BASE}/markets?series_ticker=${series}&status=open&limit=${n}`)).markets || []; } catch { await new Promise((r) => setTimeout(r, 400)); } } return null; };
-  const items = await Promise.all(COMM.map(async ([k, name, icon]) => {
-    const [m15, mh, md] = await Promise.all([get("KX" + k + "15M", 5), get("KX" + k + "H", 200), get("KX" + k + "D", 200)]);
+  const items = await Promise.all(COMM.map(async ([k, name, icon, dser]) => {
+    const [m15, mh, md] = await Promise.all([get("KX" + k + "15M", 5), get("KX" + k + "H", 200), get(dser || "KX" + k + "D", 200)]);
     const m = (m15 || []).sort((a, b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0];
     let hr = null;
     if (mh && mh.length) { const t0 = Math.min(...mh.map((x) => Date.parse(x.close_time))); const grp = mh.filter((x) => Date.parse(x.close_time) === t0); const mid = grp.map((x) => ({ x, a: commCents(x.yes_ask_dollars), b: commCents(x.yes_bid_dollars) })).filter((o) => o.a != null && o.b != null && o.a < 100 && o.b > 0).sort((p, q) => Math.abs((p.a + p.b) / 2 - 50) - Math.abs((q.a + q.b) / 2 - 50))[0]; hr = { close: grp[0].close_time, strikes: grp.length, target: mid ? mid.x.floor_strike : null, yesBid: mid ? mid.b : null, yesAsk: mid ? mid.a : null }; }
@@ -2156,12 +2156,13 @@ app.post("/api/admin/downloads/resume", users.requireOwner, (_req, res) => { his
 // Admin Downloads page: one market type at a time ("crypto", "comm" or "sports"). Each page lists and controls only its own downloads.
 const SPORTS_ON = process.env.SPORTS_ON === "1";
 const dlMode = (m) => (m === "comm" || (m === "sports" && SPORTS_ON) ? m : "crypto");
-const dlCoins = (mode) => (mode === "sports" ? sports.SPORTS.map((x) => "SPORTS:" + x) : ["BTC", ...ALT].filter((c) => hist.COINS[c] && hist.grp(c) === (mode === "comm" ? "comm" : "crypto") && (mode !== "comm" || c === "GOLD" || c === "SILVER")));
+const COMM_DL = new Set(COMM.map((x) => x[0]));
+const dlCoins = (mode) => (mode === "sports" ? sports.SPORTS.map((x) => "SPORTS:" + x) : ["BTC", ...ALT].filter((c) => hist.COINS[c] && hist.grp(c) === (mode === "comm" ? "comm" : "crypto") && (mode !== "comm" || COMM_DL.has(c))));
 const dlQ = []; let dlBusy = false; // started downloads run one at a time, to stay inside Kalshi's rate limit
 const dlJob = (c) => (c.startsWith("SPORTS:") ? sports.run(365, 2500, true, c.slice(7)) : c === "BTC" ? hist.keepBtc(true) : hist.keepCoin(c, true));
 const anyDl = () => ["BTC", ...ALT].some((c) => { const d = hist.deepInfoFor(c), k = hist.keep[c]; return d.status === "running" || (k && k.status === "running") || (c === "BTC" && hist.state.status === "running"); }) || sports.state.status === "running";
 async function dlPump() { if (dlBusy) return; dlBusy = true; try { while (dlQ.length) { for (let i = 0; i < 360 && anyDl(); i++) await new Promise((r) => setTimeout(r, 5000)); if (!dlQ.length) break; const c = dlQ.shift(); try { await dlJob(c); } catch (e) { console.error("download", c, e.message || e); } } } finally { dlBusy = false; } }
-const dlEnqueue = (c) => { if (hist.grp(c) === "comm" && c !== "GOLD" && c !== "SILVER") return; /* only gold and silver are downloaded on the commodities page */ if (!c.startsWith("SPORTS:")) hist.forceDeepFor(c); if (!dlQ.includes(c)) dlQ.push(c); dlPump(); };
+const dlEnqueue = (c) => { if (hist.grp(c) === "comm" && !COMM_DL.has(c)) return; /* only the coins on the commodities page are downloaded */ if (!c.startsWith("SPORTS:")) hist.forceDeepFor(c); if (!dlQ.includes(c)) dlQ.push(c); dlPump(); };
 const dlRows = (mode) => {
   const D = 86400000, dayStart = Math.floor((Date.now() - 5 * 3600000) / D) * D + 5 * 3600000, rows = [];
   for (const c of dlCoins(mode)) {
