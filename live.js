@@ -65,7 +65,7 @@ const cn = (x) => { const v = parseFloat(x); return Number.isFinite(v) && v > 0 
 export const BUCKETS = [[0, 70, "70¢ or less"], [71, 80, "71–80¢"], [81, 85, "81–85¢"], [86, 90, "86–90¢"], [91, 93, "91–93¢"], [94, 95, "94–95¢"], [96, 97, "96–97¢"], [98, 99, "98–99¢"]];
 export const bucketOf = (c) => BUCKETS.findIndex(([a, b]) => c >= a && c <= b);
 export const hourET = (ms) => Math.floor((((ms - 5 * 3600000) % 86400000) + 86400000) % 86400000 / 3600000); // 0-23, US Eastern standard time like the rest of the app
-export const coinOfTicker = (tk) => /^KXETH/.test(tk) ? "ETH" : /^KXSOL/.test(tk) ? "SOL" : /^KXXRP/.test(tk) ? "XRP" : /^KXDOGE/.test(tk) ? "DOGE" : /^KXBTC/.test(tk) ? "BTC" : "";
+export const coinOfTicker = (tk) => /^KXETH/.test(tk) ? "ETH" : /^KXSOL/.test(tk) ? "SOL" : /^KXXRP/.test(tk) ? "XRP" : /^KXDOGE/.test(tk) ? "DOGE" : /^KXBTC/.test(tk) ? "BTC" : /^KXGOLD/.test(tk) ? "GOLD" : /^KXSILVER/.test(tk) ? "SILVER" : /^KXWTI/.test(tk) ? "WTI" : /^KXBRENT/.test(tk) ? "BRENT" : "";
 export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTickers = null, ledger = () => {}, guard = { check: () => null }, entitled = () => true, newsBlocked = () => null, onWin = () => {}, state = loadLive(), persist = (s) => { try { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(s)); } catch {} }, now = () => Date.now() }) {
   const S = state;
   if (!Array.isArray(S.botIds)) S.botIds = S.botId ? [S.botId] : []; // older saved state followed a single bot

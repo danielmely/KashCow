@@ -421,6 +421,16 @@ test("Adaptive Sizing: sizes by the last 20 bets, 1.5x at most, and the live bot
   assert.ok(Number(orders[0].count) * 82 / 100 <= 10, "normal size when off");
 });
 
+test("commodity signals become real orders instead of being skipped as an unknown coin", async () => {
+  const { coinOfTicker, createLive, loadLive } = await import("../live.js"), orders = [];
+  assert.deepEqual(["KXGOLD15M-X", "KXSILVER15M-X", "KXWTI15M-X", "KXBRENT15M-X", "KXBTC15M-X"].map(coinOfTicker), ["GOLD", "SILVER", "WTI", "BRENT", "BTC"]);
+  const api = { get: async (p) => (p.startsWith("/portfolio/balance") ? { balance: 100000 } : p.startsWith("/markets/") ? { market: { yes_ask_dollars: "0.60", yes_ask_size_fp: "500", no_ask_dollars: "0.42", no_ask_size_fp: "500" } } : { market_positions: [] }), post: async (p, b) => { orders.push(b); return { order_id: "o1", fill_count: Number(b.count), remaining_count: 0, average_fill_price: 0.6 }; }, del: async () => ({}) };
+  const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live-comm.json")); st.armed = true; st.botIds = ["g1"]; st.perBetCap = 5; st.maxOpen = 500; st.depthCap = false;
+  const live = createLive({ api, getKeySet: () => true, state: st, persist: () => {} });
+  const r = await live.onEntry("g1", { ticker: "KXGOLD15M-TEST", side: "yes", ask: 60, tier: 1, close: Date.now() + 600000 });
+  assert.ok(!r.skipped, "not skipped: " + JSON.stringify(r)); assert.ok(orders.some((o) => o.ticker === "KXGOLD15M-TEST"), "an order was sent");
+});
+
 test("price toggles what-if: skip-above-X and skip-losing-ranges are replayed from trades with an entry price", async () => {
   const dr = await import("../dayrule.js"), lv = await import("../live.js"), t = [];
   for (let i = 0; i < 60; i++) t.push([1700000000 + i * 900, i % 5 === 0 ? -9.6 : 0.4, 96]); // the 96-97c range loses 1 in 5
