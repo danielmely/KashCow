@@ -501,7 +501,7 @@ const saveSaved = () => { try { fs.mkdirSync(path.dirname(SAVED_FILE), { recursi
 export const botIds = () => ["custom", ...Object.keys(botmod.PRESETS), ...saved.map((s) => s.id), ...Object.keys(bots).filter((k) => k.startsWith("c_") || k.startsWith("pp_"))];
 export const bots = {};
 const lives = new Map(); // userId -> that user's real-money controller (live.js)
-export function fanOut(botId, e) { for (const c of lives.values()) { if (c.state.armed && (c.state.botIds || [c.state.botId]).includes(botId)) c.onEntry(botId, e).catch(() => {}); } }
+export function fanOut(botId, e) { const cm = COMM_SIDE.has(assetFor(botId)); for (const [k, c] of lives) { const isC = String(k).endsWith("~comm"); if (isC !== cm && (isC || users.isOwner(k))) continue; /* the admin's commodity bots only trade through the commodities engine, and crypto bots through the crypto one */ if (c.state.armed && (c.state.botIds || [c.state.botId]).includes(botId)) c.onEntry(botId, e).catch(() => {}); } }
 // Every closed preset trade is also appended to a file that is never trimmed, so Reports can cover any length of time (the live state keeps only the latest 500).
 const REPORT_DIR = () => path.join(process.env.DATA_DIR || "./data", "reports");
 const tkey = (x) => [x.ticker, x.part, x.side, x.contracts, x.entry, Math.round((x.pnl || 0) * 100)].join("|"); // no time: the same bet settled twice (after a restart) counts once
@@ -1004,17 +1004,27 @@ const guard = { check: (costCents) => {
   return null;
 } };
 const noted = (p) => p.then((r) => { kalshiNote(null); return r; }, (e) => { kalshiNote(e); throw e; });
-function liveFor(uid) {
-  let c = lives.get(uid);
+// The commodities side has its own real-money engine (own followed bots, switch, limits and kill switch), kept under "<uid>~comm". Each engine only sees the markets of its own side (admin account).
+function commPrefixes() { return [...COMM_SIDE].map((k) => String((hist.COINS[k] || {}).series || "").replace(/15M$/, "")).filter(Boolean); }
+const isCommTicker = (tk) => commPrefixes().some((q) => String(tk || "").startsWith(q));
+const liveSide = (req) => (req.query && req.query.side === "comm" && users.isOwner(req.uid) ? "comm" : "");
+const liveOf = (req) => liveFor(req.uid, liveSide(req));
+const liveSides = (uid) => { const l = [liveFor(uid)], c = lives.get(uid + "~comm"); if (c) l.push(c); return l; };
+function liveFor(uid, side) {
+  const comm = side === "comm", key = comm ? uid + "~comm" : uid; let c = lives.get(key);
   if (!c) {
-    const file = path.join(LIVE_DIR(), uid + ".json"), keyOf = () => { const k = users.getKalshiKey(uid); if (!k) throw new Error("No Kalshi key connected."); return { id: k.id, pem: k.pem }; };
-    c = createLive({ ping: () => kalshiSend("GET", "/exchange/status", undefined, keyOf()), onWin: (w) => shareWin(uid, w), tell: (kind, text) => { try { feed.add(uid, kind, text); } catch {} tg.send(uid, kind, text); if (kind === "start" && !users.isOwner(uid)) ownerTg(`${text} · ${(users.userList().find((u) => u.uid === uid) || {}).email || "a user"}`); }, botTickers: () => new Set((botOrdersByUser().get(uid) || []).map((o) => o.ticker)), ledger: (rec) => ledgerAdd(uid, rec), guard, newsBlocked: () => cal.newsReason(users.getNewsBlock(uid)), entitled: () => users.isSubscribed(uid), state: loadLive(file), persist: (st) => { try { fs.mkdirSync(LIVE_DIR(), { recursive: true }); fs.writeFileSync(file, JSON.stringify(st), { mode: 0o600 }); } catch {} }, getKeySet: () => users.hasKalshiKey(uid) && !!users.getKalshiKey(uid),
+    const file = path.join(LIVE_DIR(), key + ".json"), keyOf = () => { const k = users.getKalshiKey(uid); if (!k) throw new Error("No Kalshi key connected."); return { id: k.id, pem: k.pem }; };
+    c = createLive({ ping: () => kalshiSend("GET", "/exchange/status", undefined, keyOf()), onWin: (w) => shareWin(uid, w), tell: (kind, text0) => { const text = comm ? "🛢️ Commodities · " + text0 : text0; try { feed.add(uid, kind, text); } catch {} tg.send(uid, kind, text); if (kind === "start" && !users.isOwner(uid)) ownerTg(`${text} · ${(users.userList().find((u) => u.uid === uid) || {}).email || "a user"}`); }, botTickers: () => new Set((botOrdersByUser().get(uid) || []).map((o) => o.ticker).filter((t) => (comm ? isCommTicker(t) : !(users.isOwner(uid) && isCommTicker(t))))), ledger: (rec) => ledgerAdd(uid, rec), guard, newsBlocked: () => cal.newsReason(users.getNewsBlock(uid)), entitled: () => users.isSubscribed(uid), state: loadLive(file), persist: (st) => { try { fs.mkdirSync(LIVE_DIR(), { recursive: true }); fs.writeFileSync(file, JSON.stringify(st), { mode: 0o600 }); } catch {} }, getKeySet: () => users.hasKalshiKey(uid) && !!users.getKalshiKey(uid),
       api: { get: (p) => noted(kalshiReadWith(keyOf(), p)), post: (p, b) => noted(kalshiSend("POST", p, b, keyOf())), del: (p) => noted(kalshiSend("DELETE", p, undefined, keyOf())) } });
-    lives.set(uid, c);
+    lives.set(key, c);
   }
   return c;
 }
 for (const uid of users.allUserIds()) liveFor(uid); // bring back everyone's saved real-bot state after a restart
+{ const ow = users.userList().find((u) => users.isOwner(u.uid)); if (ow) liveFor(ow.uid, "comm"); } // the admin's commodities engine
+{ const flag = path.join(process.env.DATA_DIR || "./data", "commlive-v1.done"); const t = setTimeout(() => { // one-time: commodity bots the admin followed on the crypto live page move to the commodities live page (switched off there)
+  try { if (fs.existsSync(flag)) return; const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; fs.writeFileSync(flag, "1"); const L = liveFor(ow.uid), M = liveFor(ow.uid, "comm"), ids = L.state.botIds || [], cm = ids.filter((id) => COMM_SIDE.has(assetFor(id)));
+    if (cm.length) { L.config({ botIds: ids.filter((id) => !cm.includes(id)) }); M.config({ botIds: cm, perBetCap: L.state.perBetCap, maxOpen: L.state.maxOpen, slip: L.state.slip }); console.log("COMMLIVE moved " + cm.length + " commodity bot(s) to the commodities live page"); } } catch (e) { console.log("COMMLIVE failed " + e.message); } }, 30000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "stackrules-v1.done"); const t = setTimeout(() => { // one-time, admin account only: slippage allowance 5c, skip 98-99c entries, half size at 91-93c (from the decay and slippage study)
   try { if (fs.existsSync(flag)) return; const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; fs.writeFileSync(flag, "1"); liveFor(ow.uid).config({ slip: 5, skip98: true, half91: true }); console.log("STACKRULES applied: slip 5c, skip 98-99c, half size at 91-93c"); } catch (e) { console.log("STACKRULES failed " + e.message); } }, 25000); if (t.unref) t.unref(); }
 // Weather bots (admin only): real orders on Kalshi daily high-temperature markets, run with the owner's own key.
@@ -1707,20 +1717,20 @@ let dayStop = null; const dsLoad = () => { if (!dayStop) { try { dayStop = JSON.
 const dsSave = () => { try { fs.writeFileSync(DAYSTOP_FILE(), JSON.stringify(dsLoad())); } catch {} };
 const dsHitToday = () => { const d = dsLoad(); return !!((d.target > 0 || d.loss > 0) && d.hit && d.hit.day === etDay()); };
 const dsOwner = () => { const o = users.userList().find((u) => users.isOwner(u.uid)); return o ? o.uid : null; };
-async function dsToday() { let stack = 0, weather = 0; const ow = dsOwner(); if (ow) { try { const p = await liveFor(ow).pnl(40000); if (p && Number.isFinite(p.day)) stack = p.day; } catch {} try { const w = wxGet(); if (w) weather = w.pnlToday(); } catch {} try { const r = rainGet(); if (r) weather += r.pnlToday(); } catch {} } const combo = cbLiveToday().pnl; let comm = 0, commBot = 0; if (ow) { try { const c = await liveFor(ow).dayByPrefix([...COMM_SIDE].map((k) => String((hist.COINS[k] || {}).series || "").replace(/15M$/, "")).filter(Boolean)); comm = c.all; commBot = c.bot; } catch {} } const r2 = (x) => Math.round(x * 100) / 100; return { stack: r2(stack - commBot), combo, weather: r2(weather), comm: r2(comm), combined: r2(stack + combo + weather), all: r2(stack - commBot + combo + weather + comm) }; } // "combined" drives the daily stops (bots only); "all" is the side-menu total across crypto, weather and commodities
+async function dsToday() { let stack = 0, weather = 0; const ow = dsOwner(); if (ow) { try { const p = await liveFor(ow).pnl(40000); if (p && Number.isFinite(p.day)) stack = p.day; } catch {} try { const w = wxGet(); if (w) weather = w.pnlToday(); } catch {} try { const r = rainGet(); if (r) weather += r.pnlToday(); } catch {} } const combo = cbLiveToday().pnl; let comm = 0, commBot = 0; if (ow) { try { const c = await liveFor(ow, "comm").dayByPrefix(commPrefixes()); comm = c.all; commBot = c.bot; } catch {} } const r2 = (x) => Math.round(x * 100) / 100; return { stack: r2(stack), combo, weather: r2(weather), comm: r2(comm), combined: r2(stack + commBot + combo + weather), all: r2(stack + combo + weather + comm) }; } // "combined" drives the daily stops (bots only); "all" is the side-menu total across crypto, weather and commodities
 const wxStop = (on) => { try { const w = wxGet(); if (w) w.setDayStop(on); } catch {} };
 let dsBusy = false;
 async function dsCheck() {
   if (dsBusy) return; dsBusy = true;
   try {
-    const d = dsLoad(), ow = dsOwner(); if (!ow) return; const L = liveFor(ow), un = () => { d.hit = null; dsSave(); try { L.setDayStop(false); } catch {} wxStop(false); };
+    const d = dsLoad(), ow = dsOwner(); if (!ow) return; const LS = liveSides(ow), un = () => { d.hit = null; dsSave(); for (const x of LS) { try { x.setDayStop(false); } catch {} } wxStop(false); };
     if (!(d.target > 0) && !(d.loss > 0)) { if (d.hit) un(); return; }
     const t = await dsToday(), day = etDay();
     if (d.hit && d.hit.day !== day) un(); // a new day starts fresh
     if (d.hit) { const h = d.hit; // a stop stays on for the day, unless its own limit was changed to one that today's total has not reached
       if (h.kind === "loss" ? (!(d.loss > 0) || (h.limit !== d.loss && t.combined > -d.loss)) : (!(d.target > 0) || (h.limit !== d.target && t.combined < d.target))) { un(); console.log("DAYSTOP resumed: limit changed"); } else return; }
     const kind = d.target > 0 && t.combined >= d.target ? "profit" : d.loss > 0 && t.combined <= -d.loss ? "loss" : null;
-    if (kind) { d.hit = { day, at: Date.now(), combined: t.combined, kind, limit: kind === "loss" ? d.loss : d.target }; dsSave(); try { L.setDayStop(true); } catch {} wxStop(true); console.log("DAYSTOP hit " + JSON.stringify({ kind, target: d.target, loss: d.loss, ...t })); }
+    if (kind) { d.hit = { day, at: Date.now(), combined: t.combined, kind, limit: kind === "loss" ? d.loss : d.target }; dsSave(); for (const x of LS) { try { x.setDayStop(true); } catch {} } wxStop(true); console.log("DAYSTOP hit " + JSON.stringify({ kind, target: d.target, loss: d.loss, ...t })); }
   } catch {} finally { dsBusy = false; }
 }
 { const t = setInterval(() => { dsCheck(); }, 10000); if (t.unref) t.unref(); }
@@ -1915,7 +1925,7 @@ function botsByTicker(uid) { // uid -> ticker -> Set(bot ids)
   return botLedgerMemo.by.get(uid) || new Map();
 }
 app.get("/api/live/compare", users.requireUser, wrap(async (req, res) => { // why paper and real results differ today: every paper trade of the followed bots is matched to what really happened with that signal
-  const ids = (liveFor(req.uid).state.botIds || []).slice(0, 25), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), td = et(Date.now()), nm = botNames(req.uid);
+  const ids = (liveOf(req).state.botIds || []).slice(0, 25), amt = Math.min(1e6, Math.max(1, Number(req.query.amt) || 5)), et = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), td = et(Date.now()), nm = botNames(req.uid);
   const rd = (f) => { const o = []; try { for (const ln of fs.readFileSync(f, "utf8").split("\n")) { if (!ln) continue; try { const r = JSON.parse(ln); if (r.uid === req.uid && et(r.t) === td) o.push(r); } catch {} } } catch {} return o; };
   const orders = rd(LEDGER()), skips = rd(SKIPS()), num = (x) => Number(x) || 0, out = [], tot = { n: 0, paper: 0, real: 0 };
   for (const id of ids) {
@@ -1976,7 +1986,7 @@ app.get("/api/live/botstats", users.requireUser, wrap(async (req, res) => { // e
 app.get("/api/live/bybot", users.requireUser, wrap(bybotH));
 app.get("/api/me/prefs", users.requireUser, (req, res) => res.json({ prefs: users.getPrefs(req.uid) }));
 app.post("/api/me/prefs", users.requireUser, (req, res) => { const p = users.setPrefs(req.uid, (req.body || {}).prefs); if (!p) return res.status(400).json({ error: "Could not save." }); res.json({ ok: true }); });
-app.get("/api/live", users.requireUser, wrap(async (req, res) => res.json({ ...(await liveFor(req.uid).view()), bots: liveBots(req.uid), keysEnabled: users.keysEnabled(), sub: { ...users.subInfo(req.uid), appToken: users.appToken(req.uid), price: "$4.99", period: "month", stripe: stripe.enabled() } })));
+app.get("/api/live", users.requireUser, wrap(async (req, res) => res.json({ ...(await liveOf(req).view()), bots: liveBots(req.uid).filter((b) => liveSide(req) === "comm" ? COMM_SIDE.has(b.coin) : !(users.isOwner(req.uid) && COMM_SIDE.has(b.coin))), keysEnabled: users.keysEnabled(), sub: { ...users.subInfo(req.uid), appToken: users.appToken(req.uid), price: "$4.99", period: "month", stripe: stripe.enabled() } })));
 const newsView = (uid) => { const c = users.getNewsBlock(uid); return { ...c, owner: users.isOwner(uid), paid: users.isSubscribed(uid), today: cal.todayET(), reason: cal.newsReason({ on: true, scope: c.scope }), blockedNow: !!(c.on && cal.newsReason(c)) }; };
 app.get("/api/me/newsblock", users.requireUser, (req, res) => res.json(newsView(req.uid)));
 app.post("/api/me/newsblock", users.requireUser, (req, res) => {
@@ -2009,7 +2019,7 @@ function botOrdersByUser() {
   if (Date.now() - ledgerCache.t < 20000) return ledgerCache.by;
   const by = new Map(), seen = new Set(), add = (r) => { if (!r || !r.uid || !(r.filled > 0) || !r.ticker || !r.t) return; const k = [r.uid, r.t, r.ticker, r.tier].join("|"); if (seen.has(k)) return; seen.add(k); if (!by.has(r.uid)) by.set(r.uid, []); by.get(r.uid).push({ t: r.t, ticker: r.ticker }); };
   try { for (const line of fs.readFileSync(LEDGER(), "utf8").split("\n")) { if (line) try { add(JSON.parse(line)); } catch {} } } catch {}
-  for (const [uid, c] of lives) for (const o of c.state.orders || []) add({ uid, ...o });
+  for (const [k, c] of lives) { const uid = String(k).split("~")[0]; for (const o of c.state.orders || []) add({ uid, ...o }); }
   ledgerCache = { t: Date.now(), by }; return by;
 }
 function botOnlyPnl(uid, created, rows) {
@@ -2039,14 +2049,14 @@ app.post("/api/admin/delete", users.requireOwner, wrap(async (req, res) => {
   for (const id of ppIdsFor(uid)) { delete bots[id]; delete ppMeta[id]; botmod.forgetState(id); try { fs.rmSync(path.join(REPORT_DIR(), id + ".ndjson"), { force: true }); } catch {} }
   for (const id of mine) { const i = saved.findIndex((m) => m.id === id); if (i >= 0) saved.splice(i, 1); delete bots[id]; botmod.forgetState(id); }
   if (mine.length) saveSaved();
-  try { fs.rmSync(path.join(LIVE_DIR(), uid + ".json"), { force: true }); } catch {}
+  try { fs.rmSync(path.join(LIVE_DIR(), uid + ".json"), { force: true }); fs.rmSync(path.join(LIVE_DIR(), uid + "~comm.json"), { force: true }); } catch {}
   res.json({ ok: true });
 }));
 app.get("/api/admin/orders", users.requireOwner, (req, res) => { // all live orders of all users, as CSV
   const rows = new Map(), mail = Object.fromEntries(users.userList().map((u) => [u.uid, u.email]));
   const only = req.query.uid ? String(req.query.uid) : null, add = (r) => { if (r && r.t && (!only || r.uid === only)) rows.set([r.uid, r.t, r.ticker, r.tier].join("|"), r); };
   try { for (const line of fs.readFileSync(LEDGER(), "utf8").split("\n")) { if (line) try { add(JSON.parse(line)); } catch {} } } catch {}
-  for (const [uid, c] of lives) for (const o of c.state.orders || []) add({ uid, ...o }); // orders from before the ledger existed
+  for (const [k, c] of lives) { const uid = String(k).split("~")[0]; for (const o of c.state.orders || []) add({ uid, ...o }); } // orders from before the ledger existed
   const q = (v) => { v = v == null ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const head = ["time", "user", "bot", "ticker", "side", "tier", "wanted", "limit_cents", "status", "filled", "cost_cents", "error", "order_id"];
   const out = [head.join(",")]; for (const r of [...rows.values()].sort((a, b) => a.t - b.t)) out.push([new Date(r.t).toISOString(), mail[r.uid] || "(deleted user)", r.bot, r.ticker, r.side, r.tier, r.wanted, r.limit, r.status, r.filled, r.cost, r.error, r.id].map(q).join(","));
@@ -2287,7 +2297,7 @@ app.post("/api/admin/tester", users.requireOwner, (req, res) => { const b = req.
 app.post("/api/admin/resetpw", users.requireOwner, (req, res) => {
   const uid = String(req.body && req.body.uid || ""); if (uid === req.uid) return res.status(400).json({ error: "Use Change password on your Account page for your own login." });
   const r = users.adminResetPassword(uid); if (!r.ok) return res.status(400).json(r);
-  try { liveFor(uid).disarm("password reset by admin"); } catch {}
+  for (const c of liveSides(uid)) { try { c.disarm("password reset by admin"); } catch {} }
   res.json(r);
 });
 app.post("/api/me/password", users.requireUser, (req, res) => { const b = req.body || {}, r = users.changePassword(req.uid, b.current, b.next); res.status(r.ok ? 200 : 400).json(r); });
@@ -2355,7 +2365,7 @@ app.post("/api/admin/ban", users.requireOwner, wrap(async (req, res) => {
   const b = req.body || {}, uid = String(b.uid || ""), on = !!b.on, r = users.setBanned(uid, on);
   if (!r.ok) return res.status(400).json(r);
   if (on) { // stop everything the account is doing; nothing is deleted
-    try { await liveFor(uid).disarm("account suspended by the admin"); } catch {}
+    for (const c of liveSides(uid)) { try { await c.disarm("account suspended by the admin"); } catch {} }
     for (const id of [customIid(uid), ...saved.filter((x) => savedOwned(x, uid)).map((x) => x.id), ...ppIdsFor(uid)]) { try { if (bots[id]) { bots[id].setEnabled(false); botmod.saveState(bots[id].state, id); } } catch {} }
   }
   res.json(r);
@@ -2430,7 +2440,6 @@ function inboxReset() {
   } catch (e) { console.error("inbox reset:", e.message || e); }
 }
 // Telegram: a short result message for the day that just ended (US Eastern), sent a minute after midnight to linked users who have it on.
-const commPrefixes = () => [...COMM_SIDE].map((k) => String((hist.COINS[k] || {}).series || "").replace(/15M$/, "")).filter(Boolean);
 const tgPeriod = async (title, from, to, only) => { // one result message per linked user for a span of US Eastern days: live stack bots (crypto), live combos, weather and commodities; paper bots are not included
   const money = (v) => `${v < 0 ? "-" : "+"}$${Math.abs(v).toFixed(2)}`, pre = commPrefixes();
   for (const uid of tg.linkedUids()) {
@@ -2754,27 +2763,27 @@ app.post("/api/admin/nick", users.requireOwner, (req, res) => { const b = req.bo
 app.get("/api/me/balance", users.requireUser, wrap(async (req, res) => { // live balance + settled P&L for the menu; $0 until a Kalshi key is connected
   const since = (users.chatProfile(req.uid) || {}).since || null; // account start, used for the one-time Support tip
   if (!users.hasKalshiKey(req.uid)) return res.json({ since, connected: false, botId: null, balance: 0, owner: users.isOwner(req.uid), live: false, paper: paperRunning(req.uid) });
-  const c = liveFor(req.uid), v = await c.view();
+  const cmS = liveSide(req) === "comm", c = liveOf(req), v = await c.view();
   let p = null; try { p = await c.pnl(); } catch (e) { p = null; }
-  try { // the menu's profit adds this person's settled live combo bets to their live stack bets
+  if (!cmS) try { // the menu's profit adds this person's settled live combo bets to their live stack bets
     const rows = []; for (const b of cbLoad()) if (b.uid === req.uid && b.mode === "live") for (const x of b.bets || []) if (x.status === "done" && Number.isFinite(Number(x.pnl)) && x.closeAt) rows.push({ last_updated_ts: new Date(x.closeAt).toISOString(), realized_pnl_dollars: x.pnl, fees_paid_dollars: 0 });
     if (rows.length) { const cp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(cp)) p[k] = Math.round(((Number(p[k]) || 0) + cp[k]) * 100) / 100; }
   } catch (e) { /* keep the stack-bot figure */ }
-  try { // admin only: settled weather bets count in the menu's profit too
+  if (!cmS) try { // admin only: settled weather bets count in the menu's profit too
     { const w = wxFor(req.uid), rb = rainFor(req.uid), rows = [...(w ? w.settledRows() : []), ...(rb ? rb.settledRows() : [])]; if (rows.length) { const wp = sumPnl(rows, Date.now()); p = p || { day: 0, cweek: 0, week: 0, month: 0, year: 0, all: 0, n: 0, wins: 0, losses: 0 }; p = { ...p }; for (const k of Object.keys(wp)) p[k] = Math.round(((Number(p[k]) || 0) + wp[k]) * 100) / 100; } }
   } catch (e) { /* keep the figure without weather */ }
   res.json({ since, connected: true, owner: users.isOwner(req.uid), live: !!v.armed, inTrade: !!v.armed && Number(v.openCost) > 0 && !v.settling, settling: !!v.armed && !!v.settling, paper: paperRunning(req.uid), botId: v.botId || null, botIds: v.botIds || [], armed: !!v.armed, balance: v.balance, stale: !!v.stale, error: v.error || null, pnl: p, fills: (v.orders || []).filter((o) => o.filled > 0).slice(0, 10).map((o) => ({ t: o.t, ticker: o.ticker, side: o.side, filled: o.filled, bot: o.bot })) });
 }));
-app.post("/api/live/config", users.requireUser, wrap((req, res) => { const b = req.body || {}; for (const id of [...(Array.isArray(b.botIds) ? b.botIds : []), ...(b.botId ? [b.botId] : [])]) if (id && !followable(req.uid, id)) throw new Error("Pick only bots from the list."); if (!users.isOwner(req.uid)) { delete b.flipGuard; delete b.ddPause; delete b.skip98; delete b.half91; } liveFor(req.uid).config(b); res.json({ ok: true }); }));
+app.post("/api/live/config", users.requireUser, wrap((req, res) => { const b = req.body || {}; for (const id of [...(Array.isArray(b.botIds) ? b.botIds : []), ...(b.botId ? [b.botId] : [])]) if (id && !followable(req.uid, id)) throw new Error("Pick only bots from the list."); const cmS = liveSide(req) === "comm"; for (const id of [...(Array.isArray(b.botIds) ? b.botIds : []), ...(b.botId ? [b.botId] : [])]) if (id && users.isOwner(req.uid) && COMM_SIDE.has(assetFor(id)) !== cmS) throw new Error(cmS ? "Only commodity bots can be followed here." : "Commodity bots are followed on the Commodities live page."); if (!users.isOwner(req.uid)) { delete b.flipGuard; delete b.ddPause; delete b.skip98; delete b.half91; } liveOf(req).config(b); res.json({ ok: true }); }));
 app.post("/api/live/arm", users.requireUser, wrap(async (req, res) => {
-  const c = liveFor(req.uid);
+  const c = liveOf(req);
   if (req.body && req.body.armed === false) { c.disarm("switched off by you"); return res.json({ ok: true }); }
   await c.arm(req.body && req.body.confirm);
   for (const id of c.state.botIds) { const b = bots[id]; if (b && !b.state.enabled) { b.setEnabled(true); botmod.saveState(b.state, id); } } // each followed preset must be running to signal buys
   res.json({ ok: true });
 }));
-app.post("/api/live/endafter", users.requireUser, wrap(async (req, res) => res.json({ ok: true, ...(await liveFor(req.uid).endAfter(!!(req.body && req.body.on))) })));
-app.post("/api/live/kill", users.requireUser, wrap(async (req, res) => res.json({ ok: true, ...(await liveFor(req.uid).kill()) })));
+app.post("/api/live/endafter", users.requireUser, wrap(async (req, res) => res.json({ ok: true, ...(await liveOf(req).endAfter(!!(req.body && req.body.on))) })));
+app.post("/api/live/kill", users.requireUser, wrap(async (req, res) => res.json({ ok: true, ...(await liveOf(req).kill()) })));
 // ---- subscription: Apple In-App Purchase, $4.99/month. The app sends the signed transaction; Apple also notifies us of renewals/refunds. ----
 app.post("/api/sub/apple", users.requireUser, wrap((req, res) => {
   let sub; try { sub = apple.subscriptionFromTransaction(req.body && req.body.signedTransaction); } catch (e) { throw new Error("Could not verify that purchase: " + String(e.message || e).slice(0, 80)); }
@@ -2790,14 +2799,14 @@ app.post("/api/stripe/webhook", express.raw({ type: "*/*", limit: "1mb" }), (req
   let ev; try { ev = stripe.verifyWebhook(req.body.toString("utf8"), req.get("stripe-signature")); } catch (e) { return res.status(400).json({ error: "invalid" }); }
   if (/^customer\.subscription\.(created|updated|deleted)$/.test(ev.type)) {
     const r = stripe.subFromStripe(ev.data.object);
-    if (r) { if (ev.type.endsWith("deleted")) r.sub.revoked = true; users.setSub(r.uid, r.sub); const c = lives.get(r.uid); if (c && !users.isSubscribed(r.uid)) c.disarm("your subscription is not active"); }
+    if (r) { if (ev.type.endsWith("deleted")) r.sub.revoked = true; users.setSub(r.uid, r.sub); for (const c of [lives.get(r.uid), lives.get(r.uid + "~comm")]) if (c && !users.isSubscribed(r.uid)) c.disarm("your subscription is not active"); }
   }
   res.json({ received: true });
 });
 app.post("/api/apple/notify", (req, res) => { // App Store Server Notifications V2 (set this URL in App Store Connect)
   try {
     const n = apple.subscriptionFromNotification(req.body && req.body.signedPayload), uid = n.sub && users.userByAppToken(n.sub.appToken);
-    if (uid) { users.setSub(uid, { ...n.sub, revoked: n.sub.revoked || ["REFUND", "REVOKE"].includes(n.type) }); const c = lives.get(uid); if (c && !users.isSubscribed(uid)) c.disarm("your subscription is not active"); }
+    if (uid) { users.setSub(uid, { ...n.sub, revoked: n.sub.revoked || ["REFUND", "REVOKE"].includes(n.type) }); for (const c of [lives.get(uid), lives.get(uid + "~comm")]) if (c && !users.isSubscribed(uid)) c.disarm("your subscription is not active"); }
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: "invalid" }); }
 });
@@ -2816,13 +2825,14 @@ app.post("/api/auth/delete", users.requireUser, wrap(async (req, res) => {
   const c = lives.get(req.uid);
   if (!users.checkPassword(req.uid, req.body && req.body.password)) return res.status(401).json({ error: "Wrong password." });
   if (c) { try { await c.kill(); } catch {} lives.delete(req.uid); }
+  { const cm = lives.get(req.uid + "~comm"); if (cm) { try { await cm.kill(); } catch {} lives.delete(req.uid + "~comm"); } }
   const cid = customIid(req.uid), mine = saved.filter((m) => m.uid === req.uid).map((m) => m.id); // erase this person's own paper bots and saved strategies with the account
   const r = users.deleteUser(req.uid, req.body && req.body.password); if (!r.ok) return res.status(401).json(r);
   if (cid !== "custom") { delete bots[cid]; botmod.forgetState(cid); }
   for (const id of ppIdsFor(req.uid)) { delete bots[id]; delete ppMeta[id]; botmod.forgetState(id); try { fs.rmSync(path.join(REPORT_DIR(), id + ".ndjson"), { force: true }); } catch {} }
   for (const id of mine) { const i = saved.findIndex((m) => m.id === id); if (i >= 0) saved.splice(i, 1); delete bots[id]; botmod.forgetState(id); }
   if (mine.length) saveSaved();
-  try { fs.rmSync(path.join(LIVE_DIR(), req.uid + ".json"), { force: true }); } catch {}
+  try { fs.rmSync(path.join(LIVE_DIR(), req.uid + ".json"), { force: true }); fs.rmSync(path.join(LIVE_DIR(), req.uid + "~comm.json"), { force: true }); } catch {}
   dm.drop(req.uid); tg.unlink(req.uid); feed.drop(req.uid); support.dropUser(req.uid);
   res.json({ ok: true });
 }));
@@ -2839,7 +2849,7 @@ app.post("/api/kalshi/connect", users.requireUser, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 app.delete("/api/kalshi/connect", users.requireUser, wrap(async (req, res) => {
-  const c = liveFor(req.uid); try { await c.kill(); } catch {} // switch off and cancel resting orders while the key still works
+  for (const c of liveSides(req.uid)) { try { await c.kill(); } catch {} } // switch off and cancel resting orders while the key still works
   users.clearKalshiKey(req.uid); res.json({ ok: true });
 }));
 const coinFor = (c, uid) => (hist.coinOk(c) && (!COMM_SIDE.has(c) || (!!uid && users.isOwner(uid))) ? c : "BTC"); // gold, silver and the commodity coins are for the admin account only
@@ -2886,14 +2896,15 @@ async function reportFor(req) {
   const inSide = (c) => mode === "sports" ? false : mode === "comm" ? COMM_SIDE.has(c) : !COMM_SIDE.has(c);
   if (show !== "live") if (uid) for (const id of Object.keys(botmod.PRESETS)) { const c = assetFor(id); if (inSide(c)) sets.push({ id, label: botmod.PRESETS[id].label || id, coin: c, t: readTrades(owner ? id : ppId(uid, id)) }); }
   if (show !== "live" && uid && mode === "comm") for (const m of saved) if (savedOwned(m, uid)) { const c = (m.tester && m.tester.coin) || "BTC"; if (inSide(c)) sets.push({ id: m.id, label: m.name || m.id, coin: c, t: readTrades(m.id) }); }
-  if (show !== "paper" && uid && mode === "crypto" && users.hasKalshiKey(uid)) {
-    let rows = []; try { rows = await liveFor(uid).settled(); } catch {}
-    const by = {}; for (const o of liveFor(uid).state.orders || []) if (o.filled > 0 && !by[o.ticker]) by[o.ticker] = o; const ent = liveFor(uid).state.ent || {};
+  if (show !== "paper" && uid && (mode === "crypto" || (mode === "comm" && owner)) && users.hasKalshiKey(uid)) {
+    const LV = liveFor(uid, mode === "comm" ? "comm" : undefined); // the commodities page reports its own live engine
+    let rows = []; try { rows = await LV.settled(); } catch {}
+    const by = {}; for (const o of LV.state.orders || []) if (o.filled > 0 && !by[o.ticker]) by[o.ticker] = o; const ent = LV.state.ent || {};
     const num = (x) => { const n = Number(x); return Number.isFinite(n) ? n : 0; };
-    const coinOf = (tk) => /^KXETH/.test(tk) ? "ETH" : /^KXSOL/.test(tk) ? "SOL" : /^KXXRP/.test(tk) ? "XRP" : /^KXDOGE/.test(tk) ? "DOGE" : /^KXBNB/.test(tk) ? "BNB" : /^KXNEAR/.test(tk) ? "NEAR" : /^KXBTC/.test(tk) ? "BTC" : "";
+    const coinOf = (tk) => /^KXETH/.test(tk) ? "ETH" : /^KXSOL/.test(tk) ? "SOL" : /^KXXRP/.test(tk) ? "XRP" : /^KXDOGE/.test(tk) ? "DOGE" : /^KXBNB/.test(tk) ? "BNB" : /^KXNEAR/.test(tk) ? "NEAR" : /^KXBTC/.test(tk) ? "BTC" : /^KXGOLD/.test(tk) ? "GOLD" : /^KXSILVER/.test(tk) ? "SILVER" : /^KXWTI/.test(tk) ? "WTI" : /^KXBRENT/.test(tk) ? "BRENT" : "";
     const t = rows.filter((r) => num(r.fees_paid_dollars) || num(r.realized_pnl_dollars) || num(r.total_traded_dollars)).map((r) => { const o = by[r.ticker], pnl = num(r.realized_pnl_dollars) - num(r.fees_paid_dollars), cost = num(r.total_traded_dollars); return { t: Date.parse(r.last_updated_ts || r.settled_time) || 0, ticker: r.ticker, side: o ? o.side : "", minute: null, part: 0, contracts: o ? o.filled : (ent[r.ticker] ? ent[r.ticker].n : null), entry: o && o.cost && o.filled ? Math.round(o.cost / o.filled) : (ent[r.ticker] ? ent[r.ticker].c : null), cost, pnl, ret: cost ? pnl / cost : 0, reason: "", result: pnl > 0 ? "won" : "lost", coinX: coinOf(r.ticker) }; });
     { // split real-money trades by the bot that placed them (recorded per ticker; older ones are matched to a followed bot's paper trade on the same market)
-      const L = liveFor(uid), lab = (id) => (botmod.PRESETS[id] && botmod.PRESETS[id].label) || ((saved.find((m) => m.id === id) || {}).name) || id, tk = {};
+      const L = LV, lab = (id) => (botmod.PRESETS[id] && botmod.PRESETS[id].label) || ((saved.find((m) => m.id === id) || {}).name) || id, tk = {};
       for (const id of L.state.botIds || []) { try { for (const x of readTrades(owner ? id : ppId(uid, id))) if (x.ticker && !tk[x.ticker]) tk[x.ticker] = id; } catch {} }
       const g = {}; for (const x of t) { const id = (ent[x.ticker] && ent[x.ticker].b) || (by[x.ticker] && by[x.ticker].bot) || tk[x.ticker] || "_other"; (g[id] ||= []).push(x); }
       for (const id of L.state.botIds || []) if (!g[id]) g[id] = []; // followed bots with no real trades yet still get a card (zero trades)

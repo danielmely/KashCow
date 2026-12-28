@@ -297,6 +297,31 @@ test("the real server starts up and answers requests", async () => {
   } finally { p.kill("SIGKILL"); }
 });
 
+test("the commodities live page follows only commodity bots, and the crypto live page never does", async () => {
+  const { spawn } = await import("child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-comm-")), port = 9100 + Math.floor(Math.random() * 800);
+  fs.writeFileSync(path.join(dir, "saved.json"), JSON.stringify([{ id: "sgoldtest", name: "Gold test", tester: { kinds: ["breakout"], minutes: [4], pct: 5, coin: "GOLD", days: 30, amount: 1000, mins: [4] }, created: Date.now() }]));
+  const p = spawn(process.execPath, ["server.js"], { cwd: root, env: { ...process.env, DATA_DIR: dir, PORT: String(port), OWNER_EMAIL: "own@x.co" }, stdio: ["ignore", "pipe", "pipe"] });
+  let out = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
+  const B = "http://127.0.0.1:" + port, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    let up = false; for (let i = 0; i < 80 && !up; i++) { await sleep(250); try { up = !!(await fetch(B + "/", { signal: AbortSignal.timeout(1500) })).status; } catch {} }
+    assert.ok(up, "server did not start: " + out.slice(-400)); await sleep(1500);
+    const su = await (await fetch(B + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "own@x.co", password: "Passw0rd!xx", agree: true }) })).json();
+    const H = { "content-type": "application/json", authorization: "Bearer " + su.token };
+    const get = async (u) => (await fetch(B + u, { headers: H })).json(), post = async (u, b) => { const r = await fetch(B + u, { method: "POST", headers: H, body: JSON.stringify(b) }); return [r.status, await r.json()]; };
+    const cry = await get("/api/live"), com = await get("/api/live?side=comm");
+    assert.ok(cry.bots.length > 0 && !cry.bots.some((b) => b.coin === "GOLD"), "crypto list has no commodity bots");
+    assert.deepEqual(com.bots.map((b) => b.coin), ["GOLD"], "commodities list holds only commodity bots");
+    assert.equal((await post("/api/live/config?side=comm", { botIds: ["sgoldtest"] }))[0], 200);
+    assert.equal((await post("/api/live/config?side=comm", { botIds: [cry.bots[0].id] }))[0], 409, "a crypto bot cannot be followed on the commodities page");
+    assert.equal((await post("/api/live/config", { botIds: ["sgoldtest"] }))[0], 409, "a commodity bot cannot be followed on the crypto page");
+    assert.equal((await post("/api/live/config", { botIds: [cry.bots[0].id] }))[0], 200);
+    assert.deepEqual((await get("/api/live?side=comm")).botIds, ["sgoldtest"]);
+    assert.deepEqual((await get("/api/live")).botIds, [cry.bots[0].id], "each page keeps its own list");
+  } finally { p.kill("SIGKILL"); }
+});
+
 test("sell early and stop loss in percent: 50% of the way to 100c sells a bet that later loses, 25% stop sells one that later wins", async () => {
   const { backtest } = await import("../backtest.js");
   const mk = (i, mid, won) => { const b = Array.from({ length: 31 }, () => 100); const p = new Array(31).fill(255); for (let k = 1; k <= 14; k++) p[k] = k === 4 ? 75 : k === 3 ? mid : 75; return { b: Float32Array.from(b), p: Uint8Array.from(p), tg: 100, won, close: 1.7e9 + i * 900, cat: "BTC" }; };
