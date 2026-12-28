@@ -300,6 +300,7 @@ test("the real server starts up and answers requests", async () => {
 test("the commodities live page follows only commodity bots, and the crypto live page never does", async () => {
   const { spawn } = await import("child_process");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-comm-")), port = 9100 + Math.floor(Math.random() * 800);
+  fs.mkdirSync(path.join(dir, "reports"), { recursive: true }); fs.writeFileSync(path.join(dir, "reports", "sgoldtest.ndjson"), JSON.stringify({ t: Date.now() - 3600000, ticker: "KXGOLDD-X", part: 1, side: "yes", contracts: 5, entry: 70, pnl: 1.5, ret: 0.3 }) + "\n");
   fs.writeFileSync(path.join(dir, "saved.json"), JSON.stringify([{ id: "sgoldtest", name: "Gold test", tester: { kinds: ["breakout"], minutes: [4], pct: 5, coin: "GOLD", days: 30, amount: 1000, mins: [4] }, created: Date.now() }]));
   const p = spawn(process.execPath, ["server.js"], { cwd: root, env: { ...process.env, DATA_DIR: dir, PORT: String(port), OWNER_EMAIL: "own@x.co" }, stdio: ["ignore", "pipe", "pipe"] });
   let out = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
@@ -319,6 +320,8 @@ test("the commodities live page follows only commodity bots, and the crypto live
     assert.equal((await post("/api/live/config", { botIds: [cry.bots[0].id] }))[0], 200);
     assert.deepEqual((await get("/api/live?side=comm")).botIds, ["sgoldtest"]);
     assert.deepEqual((await get("/api/live")).botIds, [cry.bots[0].id], "each page keeps its own list");
+    assert.equal((await get("/api/live/botstats?ids=sgoldtest&amt=5")).bots.sgoldtest.n, 1, "the paper record counts before the reset");
+    assert.equal((await get("/api/live/botstats?ids=sgoldtest&amt=5&side=comm")).bots.sgoldtest.n, 0, "the commodities page starts its record at zero, without paper trades");
     const u2 = await (await fetch(B + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "usr@x.co", password: "Passw0rd!xx", agree: true }) })).json();
     const H2 = { "content-type": "application/json", authorization: "Bearer " + u2.token };
     const g2 = async (u) => (await fetch(B + u, { headers: H2 })).json(), p2 = async (u, bd) => { const r = await fetch(B + u, { method: "POST", headers: H2, body: JSON.stringify(bd) }); return r.status; };
