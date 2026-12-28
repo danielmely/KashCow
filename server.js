@@ -2430,17 +2430,25 @@ function inboxReset() {
   } catch (e) { console.error("inbox reset:", e.message || e); }
 }
 // Telegram: a short result message for the day that just ended (US Eastern), sent a minute after midnight to linked users who have it on.
-const tgPeriod = async (title, from, to, only) => { // one result message per linked user for a span of US Eastern days: live stack bots, live combos, paper bots
+const commPrefixes = () => [...COMM_SIDE].map((k) => String((hist.COINS[k] || {}).series || "").replace(/15M$/, "")).filter(Boolean);
+const tgPeriod = async (title, from, to, only) => { // one result message per linked user for a span of US Eastern days: live stack bots (crypto), live combos, weather and commodities; paper bots are not included
+  const money = (v) => `${v < 0 ? "-" : "+"}$${Math.abs(v).toFixed(2)}`, pre = commPrefixes();
   for (const uid of tg.linkedUids()) {
     if (only && uid !== only) continue;
     try {
       if (tg.status(uid).prefs.daily === false) continue;
-      const line = async (show, tag) => { const t = (await reportFor({ uidOverride: uid, query: { from, to, tz: 300, show }, headers: {} })).totals; return t.trades ? `${tag}: ${t.pnl < 0 ? "-" : "+"}$${Math.abs(t.pnl).toFixed(2)} · ${t.trades} trades (${t.wins}W ${t.losses}L)` : ""; }; // live and paper are reported apart so the live line matches the Kalshi account
-      const L = users.hasKalshiKey(uid) ? await line("live", "💵 Live") : "", P = await line("paper", "🧪 Paper");
+      let L = "", K = "", W = "";
+      if (users.hasKalshiKey(uid)) {
+        const rep = await reportFor({ uidOverride: uid, query: { from, to, tz: 300, show: "live" }, headers: {} }), tr = rep.trades.filter((x) => !pre.some((q) => String(x.ticker || "").startsWith(q))); // commodity bot trades are reported on their own line
+        if (tr.length) { const w = tr.filter((x) => x.pnl > 0).length; L = `💵 Crypto: ${money(tr.reduce((a, x) => a + x.pnl, 0))} · ${tr.length} trades (${w}W ${tr.length - w}L)`; }
+        try { const c = await liveFor(uid).spanByPrefix(pre, from, to); if (c.n) K = `🛢️ Commodities: ${money(c.pnl)} · ${c.n} trades (${c.wins}W ${c.losses}L)`; } catch {}
+      }
+      { const bets = []; for (const e of [wxEng.get(uid), rainEng.get(uid)]) if (e) for (const b of e.state.bets || []) if (b.status === "settled" && Number.isFinite(b.pnl) && b.settledAt >= from && b.settledAt <= to) bets.push(b.pnl / 100); // weather and rain bot bets that settled in the span
+        if (bets.length) W = `🌦️ Weather: ${money(bets.reduce((a, v) => a + v, 0))} · ${bets.length} bets (${bets.filter((v) => v > 0).length}W ${bets.filter((v) => v <= 0).length}L)`; }
       const cb = []; for (const b of cbLoad()) if (b.uid === uid && b.mode === "live") for (const x of b.bets || []) if (x.status === "done" && x.closeAt >= from && x.closeAt <= to && Number.isFinite(Number(x.pnl))) cb.push(Number(x.pnl)); // live combo bets that settled in the span
-      const sum = cb.reduce((a, v) => a + v, 0), C = cb.length ? `🎰 Combos: ${sum < 0 ? "-" : "+"}$${Math.abs(sum).toFixed(2)} · ${cb.length} bets (${cb.filter((v) => v > 0).length}W ${cb.filter((v) => v <= 0).length}L)` : "";
-      if (!L && !P && !C) continue;
-      await tg.send(uid, "daily", title + "\n" + [L, C, P].filter(Boolean).join("\n"));
+      const sum = cb.reduce((a, v) => a + v, 0), C = cb.length ? `🎰 Combos: ${money(sum)} · ${cb.length} bets (${cb.filter((v) => v > 0).length}W ${cb.filter((v) => v <= 0).length}L)` : "";
+      if (!L && !K && !W && !C) continue;
+      await tg.send(uid, "daily", title + "\n" + [L, C, W, K].filter(Boolean).join("\n"));
     } catch {}
   }
 };
