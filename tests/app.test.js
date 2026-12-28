@@ -319,6 +319,19 @@ test("the commodities live page follows only commodity bots, and the crypto live
     assert.equal((await post("/api/live/config", { botIds: [cry.bots[0].id] }))[0], 200);
     assert.deepEqual((await get("/api/live?side=comm")).botIds, ["sgoldtest"]);
     assert.deepEqual((await get("/api/live")).botIds, [cry.bots[0].id], "each page keeps its own list");
+    const u2 = await (await fetch(B + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "usr@x.co", password: "Passw0rd!xx", agree: true }) })).json();
+    const H2 = { "content-type": "application/json", authorization: "Bearer " + u2.token };
+    const g2 = async (u) => (await fetch(B + u, { headers: H2 })).json(), p2 = async (u, bd) => { const r = await fetch(B + u, { method: "POST", headers: H2, body: JSON.stringify(bd) }); return r.status; };
+    const sv = await (await fetch(B + "/api/saved", { method: "POST", headers: H2, body: JSON.stringify({ name: "Mine", tester: { kinds: ["breakout"], minutes: [4], pct: 5, coin: "SILVER", days: 30, amount: 1000, mins: [4] } }) })).json();
+    assert.ok(sv.id, "a standard account can save a commodity bot");
+    const c2 = await g2("/api/live"), m2 = await g2("/api/live?side=comm");
+    assert.ok(m2.bots.some((b) => b.id === sv.id) && m2.bots.every((b) => ["GOLD", "SILVER", "WTI", "BRENT"].includes(b.coin)), "a standard account gets its commodity bot on the commodities page");
+    assert.ok(c2.bots.length > 0 && !c2.bots.some((b) => b.id === sv.id), "and none on the crypto page");
+    assert.equal(await p2("/api/live/config?side=comm", { botIds: [sv.id] }), 200);
+    assert.equal(await p2("/api/live/config", { botIds: [sv.id] }), 409);
+    assert.equal(await p2("/api/live/config?side=comm", { botIds: [c2.bots[0].id] }), 409);
+    assert.deepEqual((await g2("/api/live?side=comm")).botIds, [sv.id]);
+    assert.equal((await fetch(B + "/api/commodities", { headers: H2 })).status !== 403, true, "the commodity prices are open to every account");
   } finally { p.kill("SIGKILL"); }
 });
 
