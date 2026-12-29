@@ -803,3 +803,14 @@ test("a 15-minute bet counts as settling once its market has closed, in winter a
   assert.equal(marketClosed("KXBTC15M-26DEC270700-00", z("2026-12-27T16:00:00Z")), false, "a stuck old row stops counting");
   assert.equal(marketClosed("KXHIGHNY-26DEC27-B40", z("2026-12-28T12:00:00Z")), false, "other markets are never called settling");
 });
+
+test("bet-size study: shared cash, fixed vs percent, and a day-resample range", async () => {
+  const { sizeSim, sizeBoot } = await import("../sizestudy.js"), tr = [];
+  for (let d = 0; d < 40; d++) for (let i = 0; i < 4; i++) tr.push({ enter: d * 86400 + i * 3600, close: d * 86400 + i * 3600 + 900, r: (d + i) % 7 === 0 ? -1 : 0.05 });
+  const a = sizeSim(tr, 400, { usd: 5 }), b = sizeSim(tr, 400, { pct: 5 }), c = sizeSim(tr, 400, { pct: 2.5 });
+  assert.equal(a.trades, 160); assert.ok(a.avgBet === 5); assert.ok(b.avgBet > a.avgBet && c.avgBet < b.avgBet, "5% bets more than $5, 2.5% less");
+  assert.ok(Math.abs(b.profit) > Math.abs(c.profit), "bigger bets move the result further");
+  const o = [100, 200, 300, 400, 500].map((e) => ({ enter: e, close: 5000, r: 0.1 })), z = sizeSim(o, 6, { pct: 50 });
+  assert.ok(z.trades === 3 && z.skipped === 2 && z.lowest >= 0, "stakes only the cash it has, skips what is too small");
+  const bt = sizeBoot(tr, 400, { pct: 5 }, 50, 20); assert.ok(bt && bt.p5 <= bt.median && bt.median <= bt.p95);
+});

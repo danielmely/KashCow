@@ -1069,6 +1069,7 @@ import { CITIES_LOW } from "./weather.js";
 import * as rbt from "./rainbt.js";
 import { wxCompare } from "./wxcmp.js";
 import { profitStopSim } from "./pstop.js";
+import { sizeSim, sizeBoot } from "./sizestudy.js";
 const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && req.body.kind) || "") === "low" ? { low: true, list: CITIES_LOW, tag: "-low" } : { low: false, list: undefined, tag: "" });
 { const flag = path.join(process.env.DATA_DIR || "./data", "wxsweep-v2.done"); const t = setTimeout(async () => { // one-time: full weather settings search on the downloaded history; logs the winners and saves them for the Weather screen. Places no orders.
   try { if (fs.existsSync(flag)) return; const info = wbt.histInfo(); console.log("WXSWEEP-0 " + JSON.stringify({ cityDays: info.total, cities: Object.values(info.cities).map((c) => c.name + ":" + c.days + (c.from ? " " + c.from + ".." + c.to : "")) })); if (!info.total) return; fs.writeFileSync(flag, "1"); wxSweeping = true; let r; try { r = await wbt.sweepFull(wbt.loadAll()); } finally { wxSweeping = false; }
@@ -1093,6 +1094,19 @@ const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && re
   } catch (e) { console.log("RAINSWEEP failed " + e.message); } }, 240000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "wxcmp-v2.done"); const t = setTimeout(async () => { // one-time, read-only: how far the readings the bot uses are from the high Kalshi settled on. Logs WXCMP lines; places no orders.
   try { if (fs.existsSync(flag)) return; console.log("WXCMP-START"); await wxCompare(); fs.writeFileSync(flag, "1"); console.log("WXCMP-DONE"); } catch (e) { console.log("WXCMP failed " + e.message); } }, 150000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "sizing-v1.done"); const t = setTimeout(async () => { // one-time, read-only: the followed stack's real market stream replayed with $5 flat, 2.5% and 5% of the balance (shared cash, fees and slippage in). Places no orders.
+  try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; const S = liveFor(ow.uid).state, skipC = new Set(S.skipCoins || []), skipH = new Set(S.skipHours || []), DAY = 86400, now = Date.now() / 1000, cache = {}, all = new Map(), start = +process.env.SIZING_BAL || 390;
+    const settle = (id) => { const sv = saved.find((m) => m.id === id), pr = botmod.PRESETS[id]; return { cfg: pr ? pr.cfg : sv ? sv.tester : (bots[id] || { state: {} }).state.cfg, coin: assetFor(id) }; };
+    console.log("SIZING-START " + JSON.stringify({ bots: (S.botIds || []).length, startBalance: start, perBetNow: S.perBetCap || 0 }));
+    for (const id of S.botIds || []) { const { cfg, coin } = settle(id); if (!cfg || !(cfg.kinds || []).length || cfg.kinds.includes("learner") || skipC.has(coin)) continue; const c = hist.coinOk(coin) ? coin : "BTC", smp = cache[c] || (cache[c] = samplesWith(c));
+      try { backtest(smp, { ...cfg, coin: c, days: 365, now: Date.now(), amount: 10000, sizeMode: "fixed", fixed: 5, tpAbs: 0, flip: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0, skipDay: skipH.size ? (cl) => skipH.has(hourET(cl * 1000)) : undefined, onTrade: (cl, pnl, cost, k0, side, rp) => { const k = c + ":" + cl; if (!all.has(k) && cost > 0) all.set(k, { enter: cl - 600, close: cl, r: rp / cost }); } }); } catch {} await new Promise((r) => setImmediate(r)); }
+    const rules = [["$5 flat", { usd: 5 }], ["2.5%", { pct: 2.5 }], ["5%", { pct: 5 }], ["$10 flat", { usd: 10 }]], etDayOf = (t) => etDay(t * 1000);
+    for (const win of [365, 90, 30]) { const from = now - win * DAY, tr = [...all.values()].filter((t) => t.close >= from); if (tr.length < 20) { console.log("SIZING-" + win + " too few trades " + tr.length); continue; }
+      console.log("SIZING-" + win + " " + JSON.stringify({ days: win, trades: tr.length, results: rules.map(([n, r]) => ({ rule: n, ...sizeSim(tr, start, r, etDayOf) })) })); await new Promise((r) => setImmediate(r)); }
+    const tr365 = [...all.values()].filter((t) => t.close >= now - 365 * DAY), tr90 = [...all.values()].filter((t) => t.close >= now - 90 * DAY);
+    console.log("SIZING-RANGE " + JSON.stringify({ note: "60 random days from the last 365 / last 90, 300 draws", all365: rules.map(([n, r]) => ({ rule: n, ...sizeBoot(tr365, start, r, 300, 60, etDayOf) })), last90: rules.map(([n, r]) => ({ rule: n, ...sizeBoot(tr90, start, r, 300, 60, etDayOf) })) }));
+    console.log("SIZING-DONE");
+  } catch (e) { console.log("SIZING failed " + e.message); } }, 240000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "pstop-v1.done"); const t = setTimeout(async () => { // one-time, read-only: what a daily profit stop of $5 to $50 would have done to the followed stack. Places no orders.
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; const S = liveFor(ow.uid).state, skipC = new Set(S.skipCoins || []), skipH = new Set(S.skipHours || []), per = Math.max(1, S.perBetCap || 2), DAY = 86400, now = Date.now() / 1000, cache = {}, all = new Map();
     const settle = (id) => { const sv = saved.find((m) => m.id === id), pr = botmod.PRESETS[id]; return { cfg: pr ? pr.cfg : sv ? sv.tester : (bots[id] || { state: {} }).state.cfg, coin: assetFor(id) }; };
