@@ -255,6 +255,9 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
           ev(`Missed ${e.ticker}: saw ${miss.saw}¢, now ${miss.now ?? "none"}¢, limit ${limit}¢ · ${miss.why || miss.err || "unknown"}${miss.size != null ? ", size " + miss.size : ""}${miss.retry ? " · retry " + miss.retry : ""}.`);
         }
         if (rec.filled > 0 && rec.cost) { const sl = rec.cost / rec.filled - rec.saw, st = (S.slipStat ||= { n: 0, sum: 0, by: {} }), cc = coinOfTicker(e.ticker) || "?", b = (st.by[cc] ||= { n: 0, sum: 0 }); st.n += rec.filled; st.sum += sl * rec.filled; b.n += rec.filled; b.sum += sl * rec.filled; }
+        if (rec.filled > 0 && rec.cost) { try { const so = (S.slipOpen ||= {}), q = so[e.ticker], cn0 = coinOfTicker(e.ticker) || "?"; // read-only record of what this bet paid over the price seen, kept until it settles (see SLIPLOG)
+          if (q) { q.n += rec.filled; q.cost += rec.cost; q.avg = q.cost / q.n; } else so[e.ticker] = { bot: botId, coin: cn0, side: e.side, saw: rec.saw, limit, allow: slip, avg: rec.cost / rec.filled, n: rec.filled, cost: rec.cost, t: now(), close: rec.close, retried: !!rec.retried };
+          const ks0 = Object.keys(so); if (ks0.length > 400) for (const k of ks0.sort((x, y) => so[x].t - so[y].t).slice(0, ks0.length - 400)) delete so[k]; } catch {} }
         held = Math.max(0, held - (rec.cost || 0));
         ev(`Real order: ${count} ${e.side.toUpperCase()} on ${e.ticker} at up to ${limit}¢ → ${rec.status}${rec.retried ? " (on retry)" : ""}, filled ${rec.filled}. Speed: ${rec.prepMs} ms checks + ${rec.orderMs} ms order.`);
         if (rec.filled > 0 && rec.cost) { const en = (S.ent ||= {}); en[e.ticker] = { c: Math.round(rec.cost / rec.filled), n: rec.filled, t: now(), b: botId }; const ks = Object.keys(en); if (ks.length > 3000) for (const k of ks.sort((x, y) => en[x].t - en[y].t).slice(0, ks.length - 3000)) delete en[k]; } // permanent per-bet entry price, so Reports can see it long after the recent-orders list has moved on
@@ -350,6 +353,7 @@ export function createLive({ api, ping = null, tell = () => {}, getKeySet, botTi
       const t0 = open[r.ticker]; if (!t0) continue;
       if (num(r.market_exposure_dollars) !== 0 || !(Date.parse(r.last_updated_ts || r.settled_time) > t0)) continue;
       const p = Math.round((num(r.realized_pnl_dollars) - num(r.fees_paid_dollars)) * 100) / 100; const ti = (S.tgInfo || {})[r.ticker]; delete open[r.ticker]; if (S.tgInfo) delete S.tgInfo[r.ticker]; save();
+      try { const so = (S.slipOpen || {})[r.ticker]; if (so) { delete S.slipOpen[r.ticker]; const ln = { ...so, ticker: r.ticker, slip: +(so.avg - so.saw).toFixed(2), pnl: p, settled: now() }; fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.appendFileSync(path.join(path.dirname(FILE()), "sliplog.jsonl"), JSON.stringify(ln) + "\n"); console.log("SLIPLOG " + JSON.stringify(ln)); } } catch {}
       if (p > 0 && ti) { try { onWin({ ticker: r.ticker, coin: (/^KX([A-Z]+?)15M/.exec(String(r.ticker || "")) || [])[1], side: ti.side, chance: ti.c, cost: ti.cost, paid: ti.cost + p, placedAt: ti.t }); } catch {} }
       tell("settle", `${p >= 0 ? "✅ +" : "❌ -"}$${Math.abs(p).toFixed(2)}`);
     }

@@ -831,3 +831,16 @@ test("bot audit: per-bot windows and a walk-forward that keeps only bots that ma
   const w = botWalk({ good, fade }, now, 5); assert.equal(w.length, 3); assert.ok(w[0].onlyPastWinners <= w[0].allBots + 1e-9 || w[0].kept <= w[0].bots);
   assert.ok(w[1].kept === 2 && w[0].kept >= 1, "bots that won in the prior 90 days are kept");
 });
+
+test("slippage log: what a bet paid over the price seen is kept until it settles, then written with its result", async () => {
+  const { createLive, loadLive } = await import("../live.js"), fsx = await import("fs"), orders = []; let rows = [];
+  const api = { get: async (p) => (p.startsWith("/portfolio/balance") ? { balance: 100000 } : p.includes("positions") ? { market_positions: rows } : p.startsWith("/markets/") ? { market: { yes_ask_dollars: "0.62", yes_ask_size_fp: "500", no_ask_dollars: "0.40", no_ask_size_fp: "500" } } : {}), post: async (p, b) => { orders.push(b); return { order_id: "o9", fill_count: 8, average_fill_price: "0.62", status: "executed" }; }, del: async () => ({}) };
+  const st = loadLive(path.join(process.env.DATA_DIR, "no-such-live-slip.json")); st.armed = true; st.botIds = ["g1"]; st.perBetCap = 5; st.maxOpen = 500; st.depthCap = false;
+  const live = createLive({ api, getKeySet: () => true, state: st, persist: () => {} });
+  const r = await live.onEntry("g1", { ticker: "KXBTC15M-SLIPTEST", side: "yes", ask: 60, tier: 1, close: Date.now() + 600000 });
+  assert.ok(!r.skipped, "ordered: " + JSON.stringify(r)); if (r.skipped) return; // the fake market did not allow an order here; the order path is covered by the tests above
+  const so = st.slipOpen && st.slipOpen["KXBTC15M-SLIPTEST"]; assert.ok(so && so.coin === "BTC" && so.saw === 60 && so.avg > 60, "the price paid over the price seen is remembered");
+  rows = [{ ticker: "KXBTC15M-SLIPTEST", market_exposure_dollars: "0", realized_pnl_dollars: "1.50", fees_paid_dollars: "0.10", last_updated_ts: new Date(Date.now() + 5000).toISOString() }];
+  await live.tick(); const f = path.join(process.env.DATA_DIR, "sliplog.jsonl"), line = fsx.existsSync(f) ? JSON.parse(fsx.readFileSync(f, "utf8").trim().split("\n").pop()) : null;
+  assert.ok(line && line.ticker === "KXBTC15M-SLIPTEST" && line.pnl === 1.4 && line.slip > 0, "settled bet written with slip and result: " + JSON.stringify(line)); assert.ok(!st.slipOpen["KXBTC15M-SLIPTEST"]);
+});
