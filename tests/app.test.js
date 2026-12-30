@@ -844,3 +844,14 @@ test("slippage log: what a bet paid over the price seen is kept until it settles
   await live.tick(); const f = path.join(process.env.DATA_DIR, "sliplog.jsonl"), line = fsx.existsSync(f) ? JSON.parse(fsx.readFileSync(f, "utf8").trim().split("\n").pop()) : null;
   assert.ok(line && line.ticker === "KXBTC15M-SLIPTEST" && line.pnl === 1.4 && line.slip > 0, "settled bet written with slip and result: " + JSON.stringify(line)); assert.ok(!st.slipOpen["KXBTC15M-SLIPTEST"]);
 });
+
+test("plan studies: a bad hour is found on old data, and trailing-result sizing bets less after a losing stretch", async () => {
+  const { hourTable, hourWalk, trailSize } = await import("../planstudy.js"), tr = [], base = Date.UTC(2026, 0, 5, 5) / 1000; // 5:00 UTC = midnight Eastern in winter
+  for (let d = 0; d < 120; d++) for (let h = 0; h < 24; h += 2) tr.push({ close: base + d * 86400 + h * 3600, r: h === 6 ? -0.4 : 0.05 });
+  const ht = hourTable(tr, 5); assert.ok(ht.find((x) => x.hour === 6).profit < 0 && ht.find((x) => x.hour === 8).profit > 0);
+  const w = hourWalk(tr, 2, 5, 10); assert.ok(w.worstHours.includes(6) && w.newerSkipWorst > w.newerAll, "skipping the bad hour helps on the newer half");
+  const seq = []; for (let d = 0; d < 120; d++) seq.push({ close: base + d * 86400, r: d >= 60 && d < 90 ? -0.3 : 0.1 });
+  const flat = trailSize(seq, { flat: 5 }), adapt = trailSize(seq, { days: 14, min: 0, hi: 5, lo: 1 });
+  assert.equal(flat.trades, 120); assert.ok(adapt.avgBet < 5 && adapt.maxDrop < flat.maxDrop, "less is bet while the last 14 days are losing");
+  assert.equal(trailSize(seq, { flat: 5 }, base + 100 * 86400).trades < 120, true);
+});
