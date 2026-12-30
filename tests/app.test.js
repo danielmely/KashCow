@@ -814,3 +814,12 @@ test("bet-size study: shared cash, fixed vs percent, and a day-resample range", 
   assert.ok(z.trades === 3 && z.skipped === 2 && z.lowest >= 0, "stakes only the cash it has, skips what is too small");
   const bt = sizeBoot(tr, 400, { pct: 5 }, 50, 20); assert.ok(bt && bt.p5 <= bt.median && bt.median <= bt.p95);
 });
+
+test("weekday study: a losing Monday shows up, and picking it on old data helps on new data", async () => {
+  const { dowTable, dowWalk, dowAgree } = await import("../dowstudy.js"), tr = [], base = Date.UTC(2026, 0, 5, 17) / 1000; // a Monday, noon Eastern
+  for (let d = 0; d < 140; d++) for (let i = 0; i < 3; i++) { const t = base + d * 86400 + i * 600, mon = d % 7 === 0; tr.push({ close: t, r: mon ? -0.5 : 0.1, side: "crypto" }); }
+  const tb = dowTable(tr, 5), mon = tb.find((r) => r.day === "Mon"), tue = tb.find((r) => r.day === "Tue");
+  assert.ok(mon.profit < 0 && tue.profit > 0, "Monday loses, Tuesday wins"); assert.equal(mon.trades, 60); assert.equal(tb.reduce((a, r) => a + r.trades, 0), 420);
+  const w = dowWalk(tr, 5); assert.equal(w.worstPicked, "Mon"); assert.ok(w.newerSkipWorst > w.newerAll, "skipping the old-data worst day helps on the newer half");
+  assert.ok(dowAgree(tr, 5) > 0.9, "both halves rank the days the same"); assert.equal(dowWalk(tr.slice(0, 10), 5), null);
+});
