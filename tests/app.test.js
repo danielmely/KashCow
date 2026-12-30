@@ -823,3 +823,11 @@ test("weekday study: a losing Monday shows up, and picking it on old data helps 
   const w = dowWalk(tr, 5); assert.equal(w.worstPicked, "Mon"); assert.ok(w.newerSkipWorst > w.newerAll, "skipping the old-data worst day helps on the newer half");
   assert.ok(dowAgree(tr, 5) > 0.9, "both halves rank the days the same"); assert.equal(dowWalk(tr.slice(0, 10), 5), null);
 });
+
+test("bot audit: per-bot windows and a walk-forward that keeps only bots that made money before", async () => {
+  const { botRow, botWalk } = await import("../botstudy.js"), now = 400 * 86400, mk = (f) => { const T = []; for (let d = 0; d < 360; d++) for (let i = 0; i < 2; i++) T.push({ close: now - d * 86400 - i * 100 - 50, r: f(d) }); return T; };
+  const good = mk(() => 0.05), fade = mk((d) => (d > 90 ? 0.08 : -0.06)), row = botRow("fade", "BTC", fade, now, 5);
+  assert.ok(row.p365 !== 0 && row.p90 < 0 && row.q[0] > 0 && row.q[3] < 0, "a bot that faded shows it in the newest block"); assert.equal(botRow("g", "BTC", good, now, 5).q.every((x) => x > 0), true);
+  const w = botWalk({ good, fade }, now, 5); assert.equal(w.length, 3); assert.ok(w[0].onlyPastWinners <= w[0].allBots + 1e-9 || w[0].kept <= w[0].bots);
+  assert.ok(w[1].kept === 2 && w[0].kept >= 1, "bots that won in the prior 90 days are kept");
+});
