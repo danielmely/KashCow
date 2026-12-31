@@ -855,3 +855,16 @@ test("plan studies: a bad hour is found on old data, and trailing-result sizing 
   assert.equal(flat.trades, 120); assert.ok(adapt.avgBet < 5 && adapt.maxDrop < flat.maxDrop, "less is bet while the last 14 days are losing");
   assert.equal(trailSize(seq, { flat: 5 }, base + 100 * 86400).trades < 120, true);
 });
+
+test("daily summary: weather and rain bets join the totals as real-money trades, and the PDF splits results by market", async () => {
+  const { weatherSets, sumTotals, buildPdf } = await import("../summary.js"), t0 = Date.now() - 3600000;
+  const wx = { bots: [{ id: 1, name: "Temp bot" }, { id: 2, name: "Second" }], bets: [{ bot: 1, ticker: "KXHIGHNY-26DEC30-T40", side: "yes", filled: 5, cost: 200, pnl: 290, won: true, status: "settled", settledAt: t0 }, { bot: 2, ticker: "KXHIGHCHI-26DEC30-T30", side: "no", filled: 4, cost: 160, pnl: -165, won: false, status: "settled", settledAt: t0 }, { bot: 1, ticker: "KXHIGHNY-26DEC31-T40", side: "yes", filled: 5, cost: 200, status: "open" }] };
+  const rain = { bets: [{ ticker: "KXRAINNYC-26DEC30-1", side: "no", filled: 3, cost: 120, pnl: 150, won: true, status: "settled", settledAt: t0 }, { ticker: "x", side: "no", filled: 0, status: "nofill" }] };
+  const sets = weatherSets(wx, rain); assert.equal(sets.length, 3); assert.deepEqual(sets.map((s) => s.t.length), [1, 1, 1], "only settled bets that filled are counted");
+  const one = sets[0].t[0]; assert.equal(one.pnl, 2.9); assert.equal(one.cost, 2); assert.equal(one.entry, 40); assert.equal(one.contracts, 5); assert.ok(/live/.test(one.label));
+  const tot = sumTotals(sets.map((s) => { const t = s.t, w = t.filter((x) => x.pnl > 0); return { trades: t.length, wins: w.length, wagered: t.reduce((a, x) => a + x.cost, 0), pnl: t.reduce((a, x) => a + x.pnl, 0) }; }));
+  assert.equal(tot.trades, 3); assert.equal(tot.wins, 2); assert.ok(Math.abs(tot.pnl - 2.75) < 1e-9); assert.equal(weatherSets(null, null).length, 0);
+  const per = { trades: 3, wins: 2, losses: 1, winRate: 2 / 3, wagered: 4.8, pnl: 2.75 }, file = path.join(process.env.DATA_DIR, "m.pdf"), out = fs.createWriteStream(file), mkp = (label) => ({ label, paper: per, live: per, markets: [["Crypto", per, per], ["Commodities", per, null], ["Weather", null, per]], bots: [{ label: "Weather: Temp bot (live)", trades: 1, wins: 1, losses: 0, winRate: 1, avgWin: 2.9, pnl: 2.9 }] });
+  buildPdf(out, { name: "t@x.com", date: "2026-12-30", periods: [mkp("Today"), mkp("Last 7 days"), mkp("Last 30 days")], today: [{ t: t0, label: "Weather: Temp bot (live)", ticker: "KXHIGHNY-26DEC30-T40", side: "yes", contracts: 5, cost: 2, result: "won", pnl: 2.9 }], daily: [], tz: 300 }); await new Promise((r) => out.on("finish", r));
+  const pdf = fs.readFileSync(file); assert.ok(pdf.length > 1500 && pdf.slice(0, 4).toString() === "%PDF");
+});

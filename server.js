@@ -2140,7 +2140,7 @@ import * as screener from "./screener.js";
 import * as reader from "./reader.js";
 import * as feed from "./feed.js";
 import * as support from "./support.js";
-import { buildPdf } from "./summary.js";
+import { buildPdf, weatherSets, sumTotals } from "./summary.js";
 chat.mount(app, users, wrap);
 const keepErrAt = {};
 hist.setOnKeep((r) => {
@@ -2811,18 +2811,25 @@ app.get("/api/me/feed", users.requireUser, (req, res) => { dm.seedOnce(req.uid, 
   res.json({ unread: feed.unread(req.uid) + dm.unreadQuiet(req.uid), msgs: [...feed.list(req.uid, 100), ...upd].sort((x, y) => y.t - x.t).slice(0, 150) }); });
 app.post("/api/me/feed/read", users.requireUser, (req, res) => res.json({ ok: true, marked: feed.markRead(req.uid) + dm.markReadQuiet(req.uid) }));
 // Daily Summary: today / last 7 days / last 30 days (US Eastern days, the same as the P/L tiles) for the signed-in user's bots, paper and live.
-async function summaryData(req) { // paper (pretend money) and live (real money) are always kept apart
-  const D = 86400000, now = Date.now(), start = Math.floor((now - 5 * 3600000) / D) * D + 5 * 3600000, tz = 300;
-  const run = (from, show) => reportFor(Object.create(req, { query: { value: { from, to: now + 1000, tz, show } } }));
-  const froms = [start, start - 6 * D, start - 29 * D], labels = ["Today", "Last 7 days", "Last 30 days"];
-  const rs = await Promise.all(froms.flatMap((f) => [run(f, "paper"), run(f, "live")]));
-  const tag = (list, m) => list.filter((b) => b.trades).map((b) => ({ ...b, label: (b.label || b.id) + " (" + m + ")" }));
-  const periods = labels.map((label, i) => { const p = rs[i * 2], l = rs[i * 2 + 1]; return { label, paper: p.totals, live: l.totals, bots: [...tag(p.bots, "paper"), ...tag(l.bots, "live")] }; });
-  const by = {}; [[rs[4], "paper"], [rs[5], "live"]].forEach(([m, k]) => { for (const x of m.daily) { const d = by[x.date] || (by[x.date] = { date: x.date, paper: { trades: 0, pnl: 0 }, live: { trades: 0, pnl: 0 } }); d[k].trades += x.trades; d[k].pnl += x.pnl; } });
-  const today = [...rs[0].trades.map((x) => ({ ...x, label: (x.label || x.id) + " (paper)" })), ...rs[1].trades.map((x) => ({ ...x, label: (x.label || x.id) + " (live)" }))].sort((x, y) => x.t - y.t);
+function wxSummarySets(uid) { if (!uid || !users.hasKalshiKey(uid)) return []; let w = null, r = null; try { w = wxFor(uid).state; } catch {} try { r = rainFor(uid).state; } catch {} return weatherSets(w, r); }
+async function summaryData(req) { // paper (pretend money) and live (real money) are always kept apart; every market's bots are included: crypto, commodities and weather (weather bets are all real money)
+  const D = 86400000, now = Date.now(), start = Math.floor((now - 5 * 3600000) / D) * D + 5 * 3600000, tz = 300, uid = req.uid;
+  const run = (from, show, mode) => reportFor(Object.create(req, { query: { value: { from, to: now + 1000, tz, show, mode } } }));
+  const froms = [start, start - 6 * D, start - 29 * D], labels = ["Today", "Last 7 days", "Last 30 days"], MK = [["crypto", "Crypto"], ["comm", "Commodities"]];
+  const rs = await Promise.all(froms.flatMap((f) => MK.flatMap(([m]) => [run(f, "paper", m), run(f, "live", m)]))); // per period: crypto paper, crypto live, commodities paper, commodities live
+  const wx = wxSummarySets(uid), wxIn = (from) => wx.map((w) => { const t = w.t.filter((x) => x.t >= from && x.t <= now + 1000), wins = t.filter((x) => x.pnl > 0), pnl = t.reduce((a, x) => a + x.pnl, 0), cost = t.reduce((a, x) => a + x.cost, 0); return { id: w.id, label: w.label + " (live)", trades: t.length, wins: wins.length, losses: t.length - wins.length, winRate: t.length ? wins.length / t.length : null, avgWin: wins.length ? wins.reduce((a, x) => a + x.pnl, 0) / wins.length : null, pnl, wagered: cost, t }; });
+  const tag = (list, m, mk) => list.filter((b) => b.trades).map((b) => ({ ...b, label: (mk ? mk + ": " : "") + (b.label || b.id) + " (" + m + ")" }));
+  const periods = labels.map((label, i) => { const [cp, cl, mp, ml] = rs.slice(i * 4, i * 4 + 4), w = wxIn(froms[i]), wt = sumTotals(w);
+    const paper = sumTotals([cp.totals, mp.totals]), live = sumTotals([cl.totals, ml.totals, wt]);
+    return { label, paper, live, markets: [["Crypto", cp.totals, cl.totals], ["Commodities", mp.totals, ml.totals], ["Weather", null, wt]], bots: [...tag(cp.bots, "paper"), ...tag(cl.bots, "live"), ...tag(mp.bots, "paper", "Commodities"), ...tag(ml.bots, "live", "Commodities"), ...w.filter((b) => b.trades)] }; });
+  const by = {}, add = (date, k, trades, pnl) => { const d = by[date] || (by[date] = { date, paper: { trades: 0, pnl: 0 }, live: { trades: 0, pnl: 0 } }); d[k].trades += trades; d[k].pnl += pnl; };
+  [[rs[8], "paper"], [rs[9], "live"], [rs[10], "paper"], [rs[11], "live"]].forEach(([m, k]) => { for (const x of m.daily) add(x.date, k, x.trades, x.pnl); });
+  const dayOf = (t) => new Date(t - tz * 60000).toISOString().slice(0, 10); for (const w of wx) for (const x of w.t) if (x.t >= froms[2]) add(dayOf(x.t), "live", 1, x.pnl);
+  const lab = (x, k, pre) => ({ ...x, label: (pre ? pre + ": " : "") + (x.label || x.id) + " (" + k + ")" });
+  const today = [...rs[0].trades.map((x) => lab(x, "paper")), ...rs[1].trades.map((x) => lab(x, "live")), ...rs[2].trades.map((x) => lab(x, "paper", "Commodities")), ...rs[3].trades.map((x) => lab(x, "live", "Commodities")), ...wx.flatMap((w) => w.t.filter((x) => x.t >= froms[0] && x.t <= now + 1000))].sort((x, y) => x.t - y.t);
   return { date: new Date(now - 5 * 3600000).toISOString().slice(0, 10), tz, periods, today, daily: Object.values(by).sort((a, b) => b.date.localeCompare(a.date)) };
 }
-app.get("/api/me/summary", users.requireUser, wrap(async (req, res) => { const s = await summaryData(req); res.json({ date: s.date, periods: s.periods.map((p) => ({ label: p.label, paper: p.paper, live: p.live })), trades: s.today.length }); }));
+app.get("/api/me/summary", users.requireUser, wrap(async (req, res) => { const s = await summaryData(req); res.json({ date: s.date, periods: s.periods.map((p) => ({ label: p.label, paper: p.paper, live: p.live, markets: p.markets.map(([n, a, b]) => ({ name: n, paper: a, live: b })) })), trades: s.today.length }); }));
 app.get("/api/me/summary.pdf", users.requireUser, wrap(async (req, res) => {
   const s = await summaryData(req), me = users.me(req.uid) || {};
   res.setHeader("Content-Type", "application/pdf"); res.setHeader("Content-Disposition", `attachment; filename="kashcow-summary-${s.date}.pdf"`);
