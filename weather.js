@@ -219,3 +219,16 @@ export function createWeather({ api, onWin = () => {}, state = loadWeather(), pe
   const start = () => { if (timer) return; timer = setInterval(() => tick().catch(() => {}), 60000); if (timer.unref) timer.unref(); setTimeout(() => tick().catch(() => {}), 15000).unref?.(); };
   return { state: S, tick, config, view, start, openCents, pnlToday, settledRows, setDayStop };
 }
+
+// Adds the rain bot's bets to a temperature report ({ city, day, side, recent }) so the Weather Reports page shows every weather bet.
+export function mergeRainReport(R, rainBets) {
+  const et = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), r2 = (x) => Math.round(x) / 100, bets = Array.isArray(rainBets) ? rainBets : [];
+  const out = { city: { ...(R.city || {}) }, day: new Map((R.day || []).map(([k, v]) => [k, { ...v }])), side: { yes: { ...((R.side || {}).yes || { n: 0, w: 0, pnl: 0 }) }, no: { ...((R.side || {}).no || { n: 0, w: 0, pnl: 0 }) } } };
+  for (const b of bets) {
+    if (b.status !== "settled" || !(b.filled > 0) || !Number.isFinite(b.pnl)) continue;
+    const cn = "RAIN " + ((/^KXRAIN(\w+?)-/.exec(b.ticker) || [])[1] || "?"), d = et(b.settledAt), add = (o) => { o.n++; if (b.won) o.w++; o.pnl = Math.round((o.pnl + r2(b.pnl)) * 100) / 100; };
+    add(out.city[cn] ||= { n: 0, w: 0, pnl: 0 }); add(out.day.get(d) || out.day.set(d, { n: 0, w: 0, pnl: 0 }).get(d)); if (out.side[b.side]) add(out.side[b.side]);
+  }
+  const recent = [...(R.recent || []), ...bets.filter((b) => b.filled > 0)].sort((a, b) => (b.t || 0) - (a.t || 0)).slice(0, 60);
+  return { city: out.city, day: [...out.day.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 21), side: out.side, recent };
+}

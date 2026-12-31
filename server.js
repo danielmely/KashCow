@@ -1029,7 +1029,7 @@ for (const uid of users.allUserIds()) { try { if (fs.existsSync(path.join(LIVE_D
 { const flag = path.join(process.env.DATA_DIR || "./data", "stackrules-v1.done"); const t = setTimeout(() => { // one-time, admin account only: slippage allowance 5c, skip 98-99c entries, half size at 91-93c (from the decay and slippage study)
   try { if (fs.existsSync(flag)) return; const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; fs.writeFileSync(flag, "1"); liveFor(ow.uid).config({ slip: 5, skip98: true, half91: true }); console.log("STACKRULES applied: slip 5c, skip 98-99c, half size at 91-93c"); } catch (e) { console.log("STACKRULES failed " + e.message); } }, 25000); if (t.unref) t.unref(); }
 // Weather bots (admin only): real orders on Kalshi daily high-temperature markets, run with the owner's own key.
-import { createWeather, loadWeather } from "./weather.js";
+import { createWeather, loadWeather, mergeRainReport } from "./weather.js";
 import { createRainBot, loadRainBot } from "./rainbot.js";
 // Weather and rain bots: one engine per account, each on that account's own Kalshi key (admin keeps the original files). New accounts start OFF with small stakes.
 // Public data (forecasts, station readings, open markets) is shared and cached so many accounts do not multiply the outside calls.
@@ -1064,7 +1064,7 @@ const wxGet = () => wxFor(wxOwnerUid()), rainGet = () => rainFor(wxOwnerUid());
 const wxNeedKey = (uid) => !users.getKalshiKey(uid), wxArmCheck = (uid, c) => (c && c.armed === true ? (wxNeedKey(uid) ? "Connect your Kalshi key first." : !users.isOwner(uid) && !users.isSubscribed(uid) ? "Real weather orders need an active subscription." : null) : null);
 app.get("/api/rainbot", users.requireUser, (req, res) => { wxEnsure(req.uid); res.json({ ...rainFor(req.uid).view(), needKey: wxNeedKey(req.uid) }); });
 app.post("/api/rainbot/config", users.requireUser, express.json(), (req, res) => { const e = wxArmCheck(req.uid, req.body); if (e) return res.json({ error: e }); wxEnsure(req.uid); res.json(rainFor(req.uid).config(req.body || {})); });
-app.get("/api/weather", users.requireUser, (req, res) => { wxEnsure(req.uid); const v = wxFor(req.uid).view(req.query.bot); try { const r = rainFor(req.uid).view(), t = v.total || {}, add = (x, y) => Math.round(((Number(x) || 0) + (Number(y) || 0)) * 100) / 100; v.total = { ...t, today: add(t.today, r.today), pnl: add(t.pnl, r.pnl), open: add(t.open, r.open) }; } catch {} res.json({ ...v, needKey: wxNeedKey(req.uid) }); }); // the side menu totals include the rain bot
+app.get("/api/weather", users.requireUser, (req, res) => { wxEnsure(req.uid); const v = wxFor(req.uid).view(req.query.bot); try { const r = rainFor(req.uid).view(), t = v.total || {}, add = (x, y) => Math.round(((Number(x) || 0) + (Number(y) || 0)) * 100) / 100; v.total = { ...t, today: add(t.today, r.today), pnl: add(t.pnl, r.pnl), open: add(t.open, r.open) }; } catch {} try { if (v.report) v.report = mergeRainReport(v.report, rainFor(req.uid).state.bets); } catch {} res.json({ ...v, needKey: wxNeedKey(req.uid) }); }); // the side menu totals include the rain bot
 import * as wbt from "./weatherbt.js";
 import { CITIES_LOW } from "./weather.js";
 import * as rbt from "./rainbt.js";

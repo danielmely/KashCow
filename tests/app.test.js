@@ -887,3 +887,10 @@ test("summary date window: valid US Eastern dates become bounds, bad or silly on
   assert.equal(summaryWindow("2026-12-05", "2026-12-05", now).label, "2026-12-05"); assert.equal(summaryWindow("2026-12-20", "2026-12-31", now).to, now + 1000, "a window reaching today ends now");
   for (const [a, b] of [["2026-12-07", "2026-12-01"], ["nope", "2026-12-01"], ["2026-02-30", "2026-03-01"], ["2025-01-01", "2026-12-31"], ["2027-01-05", "2027-01-06"], [undefined, undefined]]) assert.equal(summaryWindow(a, b, now), null, a + " " + b);
 });
+
+test("weather report includes the rain bot's settled bets", async () => {
+  const { mergeRainReport } = await import("../weather.js"), t = Date.UTC(2026, 11, 30, 15);
+  const R = { city: { AUS: { n: 1, w: 0, pnl: -2.83 } }, day: [["2026-12-23", { n: 1, w: 0, pnl: -2.83 }]], side: { yes: { n: 1, w: 0, pnl: -2.83 }, no: { n: 0, w: 0, pnl: 0 } }, recent: [{ ticker: "KXHIGHAUS-X", filled: 9, t: t - 1000, side: "yes" }] };
+  const m = mergeRainReport(R, [{ ticker: "KXRAINNYCM-26DEC-T0", side: "no", filled: 5, status: "settled", won: true, pnl: 120, settledAt: t, t }, { ticker: "KXRAINNYCM-26DEC-T1", side: "no", filled: 5, status: "open", t }]);
+  assert.equal(m.city["RAIN NYCM"].n, 1); assert.equal(m.city["RAIN NYCM"].pnl, 1.2); assert.equal(m.side.no.w, 1); assert.equal(m.day[0][0], "2026-12-30"); assert.equal(m.recent.length, 3); assert.equal(R.side.no.n, 0, "input is not changed");
+});
