@@ -874,6 +874,7 @@ function botStepNow() {
     for (const c of lives.values()) { try { if (c.state.armed && c.state.flipGuard) c.flipCheck(mkts, now); } catch {} } // account-wide flip guard on real bets
     try { lbStep(now, mkts); } catch {} // Live Limit Bots (paper forward test)
     try { tickRec(now, mkts); } catch {} // second-by-second price recorder (read-only study data)
+    try { commRec(now, mkts); } catch {} // last-90-seconds recorder for gold, silver and the oils (read-only study data)
     for (const id of botIds()) {
       const mkt = mkts[assetFor(id)];
       const b = bots[id], sig = () => b.state.trades.length + b.state.lots.length + b.state.log.length + b.state.cash + (b.state.realized || 0) + (b.state.trades[0] ? b.state.trades[0].t : 0), before = sig(); // a lost bet changes none of the counts or the cash, so it needs its own signs or it is never saved and settles again after a restart
@@ -1630,6 +1631,17 @@ const bookSeen = new Set();
 function bookRec(ts, c, m) {
   const left = Math.round(m.close / 1000) - ts; for (const B of [600, 300, 120]) { if (left > B || left <= B - 5) continue; const key = m.ticker + "|" + B; if (bookSeen.has(key)) return; bookSeen.add(key); if (bookSeen.size > 600) for (const k of [...bookSeen].slice(0, 200)) bookSeen.delete(k);
     getJson(BASE + "/markets/" + encodeURIComponent(m.ticker)).then((j) => { const k = j.market || {}, g = (x) => (x == null || x === "" ? "" : String(Number(x))); tickBuf.push("B," + ts + "," + m.ticker + "," + B + "," + [k.yes_bid_dollars, k.yes_bid_size_fp ?? k.yes_bid_size, k.yes_ask_dollars, k.yes_ask_size_fp ?? k.yes_ask_size, k.no_bid_dollars, k.no_bid_size_fp ?? k.no_bid_size, k.no_ask_dollars, k.no_ask_size_fp ?? k.no_ask_size, k.volume_fp ?? k.volume, k.open_interest_fp ?? k.open_interest, k.liquidity_dollars ?? k.liquidity].map(g).join(",")); }).catch(() => {}); return; }
+}
+let commLast = 0, commBuf = [], commFlush = 0, commSeen = new Set(), commPruned = "";
+function commRec(now, mkts) { // read-only: once a second, only in the last 90 seconds of each commodity market, so a late-exit rule can be tested on real second-by-second prices
+  if (now - commLast < 1000) return; commLast = now; const ts = Math.floor(now / 1000);
+  for (const c of COMM_SW) { const m = mkts[c]; if (!m || !m.ticker || !m.close || !(m.spot > 0)) continue; const left = (m.close - now) / 1000; if (!(left > 0 && left <= 90)) continue;
+    if (!commSeen.has(m.ticker)) { commSeen.add(m.ticker); if (commSeen.size > 200) commSeen.delete(commSeen.values().next().value); commBuf.push("M," + c + "," + m.ticker + "," + m.close + "," + (m.target != null ? m.target : "")); }
+    commBuf.push("T," + ts + "," + m.ticker + "," + (m.yesAsk != null ? m.yesAsk : "") + "," + (m.noAsk != null ? m.noAsk : "") + "," + m.spot); }
+  if (now - commFlush > 5000 && commBuf.length) { commFlush = now; const txt = commBuf.join("\n") + "\n"; commBuf = [];
+    try { fs.mkdirSync(TICK_DIR(), { recursive: true }); const d = new Date(now).toISOString().slice(0, 10).replace(/-/g, ""); fs.appendFile(path.join(TICK_DIR(), "comm90-" + d + ".csv"), txt, () => {});
+      if (commPruned !== d) { commPruned = d; for (const f of fs.readdirSync(TICK_DIR())) { const mm = /^comm90-(\d{4})(\d{2})(\d{2})\.csv$/.exec(f); if (mm && now - Date.parse(mm[1] + "-" + mm[2] + "-" + mm[3]) > 45 * 86400000) { try { fs.unlinkSync(path.join(TICK_DIR(), f)); } catch {} } } }
+    } catch {} }
 }
 function tickRec(now, mkts) {
   if (!tickOk || now - tickLast < 1000) return; tickLast = now; const ts = Math.floor(now / 1000);
