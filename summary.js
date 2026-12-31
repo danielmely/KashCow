@@ -9,8 +9,14 @@ export function weatherSets(wx, rain) {
   if (rain) sets.push({ id: "wx:rain", label: "Rain bot", t: (rain.bets || []).filter(done).map((b) => mk(b, "Rain bot")) });
   return sets;
 }
+// A picked date window (US Eastern days, YYYY-MM-DD) as millisecond bounds, or null when it is missing or not sensible. The app's days run on fixed UTC-5 like its other reports.
+export function summaryWindow(from, to, now = Date.now()) {
+  const ok = (x) => typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x) && Number.isFinite(Date.parse(x + "T00:00:00Z")) && new Date(x + "T00:00:00Z").toISOString().slice(0, 10) === x; if (!ok(from) || !ok(to)) return null;
+  const f = Date.parse(from + "T00:00:00Z") + 5 * 3600000, t0 = Date.parse(to + "T00:00:00Z") + 5 * 3600000 + 86400000 - 1; if (t0 < f || t0 - f > 400 * 86400000 || f > now) return null;
+  return { from: f, to: Math.min(t0, now + 1000), a: from, b: to, label: from === to ? from : from + " to " + to };
+}
 export const sumTotals = (list) => { const n = list.reduce((a, t) => a + t.trades, 0), w = list.reduce((a, t) => a + t.wins, 0), c = list.reduce((a, t) => a + t.wagered, 0), p = list.reduce((a, t) => a + t.pnl, 0); return { trades: n, wins: w, losses: n - w, winRate: n ? w / n : null, pnl: p, wagered: c, roi: c ? p / c : null }; };
-export function buildPdf(res, { name, date, periods, today, daily, tz }) {
+export function buildPdf(res, { name, date, periods, today, daily, tz, range = null, listTotal = null }) {
   const doc = new PDFDocument({ size: "LETTER", margin: 40, info: { Title: "KashCow Daily Summary " + date } });
   doc.pipe(res);
   const W = 532, L = 40, ink = "#111", mute = "#666", line = "#ddd", g = "#12805c", r = "#c62828";
@@ -26,7 +32,7 @@ export function buildPdf(res, { name, date, periods, today, daily, tz }) {
     doc.y = y + 4;
   };
   doc.font("Helvetica-Bold").fontSize(20).fillColor(ink).text("KashCow Daily Summary", L, 40);
-  doc.font("Helvetica").fontSize(10).fillColor(mute).text(`${date}  ·  ${name}  ·  days run on US Eastern time`, L);
+  doc.font("Helvetica").fontSize(10).fillColor(mute).text(`${date}  ·  ${name}  ·  days run on US Eastern time${range ? "  ·  window " + range : ""}`, L);
   hdr("Profit and loss");
   const pc3 = [92, 70, 60, 60, 70, 90, 90];
   table(["Period", "Trades", "Wins", "Losses", "Win rate", "Wagered", "P/L"], pc3, periods.flatMap((p) => [[p.label + " · Paper", p.paper], [p.label + " · Live", p.live]]).map(([l, t]) => [l, t.trades, t.wins, t.losses, pc(t.winRate), "$" + t.wagered.toFixed(2), $(t.pnl)]), (rw) => [ink, ink, ink, ink, ink, ink, rw[6][0] === "-" ? r : g]);
@@ -38,9 +44,9 @@ export function buildPdf(res, { name, date, periods, today, daily, tz }) {
     if (!p.bots.length) continue; hdr(p.label + " by bot");
     table(["Bot", "Trades", "Wins", "Losses", "Win rate", "Avg win", "P/L"], [172, 60, 50, 50, 60, 70, 70], p.bots.map((b) => [b.label, b.trades, b.wins, b.losses, pc(b.winRate), b.avgWin == null ? "-" : $(b.avgWin), $(b.pnl)]), (rw) => [ink, ink, ink, ink, ink, ink, rw[6][0] === "-" ? r : g]);
   }
-  if (daily.length) { hdr("Day by day (last 30 days)"); table(["Day", "Paper trades", "Paper P/L", "Live trades", "Live P/L"], [112, 105, 105, 105, 105], daily.map((d) => [d.date, d.paper.trades, $(d.paper.pnl), d.live.trades, $(d.live.pnl)]), (rw) => [ink, ink, rw[2][0] === "-" ? r : g, ink, rw[4][0] === "-" ? r : g]); }
-  hdr(`Every trade today (${today.length})`);
-  if (!today.length) doc.font("Helvetica").fontSize(10).fillColor(mute).text("No bot trades have finished today.", L);
+  if (daily.length) { hdr(range ? "Day by day (" + range + ")" : "Day by day (last 30 days)"); table(["Day", "Paper trades", "Paper P/L", "Live trades", "Live P/L"], [112, 105, 105, 105, 105], daily.map((d) => [d.date, d.paper.trades, $(d.paper.pnl), d.live.trades, $(d.live.pnl)]), (rw) => [ink, ink, rw[2][0] === "-" ? r : g, ink, rw[4][0] === "-" ? r : g]); }
+  hdr(range ? `Every trade in the window (${listTotal != null && listTotal > today.length ? "newest " + today.length + " of " + listTotal : today.length})` : `Every trade today (${today.length})`);
+  if (!today.length) doc.font("Helvetica").fontSize(10).fillColor(mute).text(range ? "No bot trades finished in this window." : "No bot trades have finished today.", L);
   else table(["Time", "Bot", "Market", "Side", "Qty", "Cost", "Result", "P/L"], [38, 158, 126, 32, 28, 48, 34, 68], today.map((x) => [new Date(x.t - tz * 60000).toISOString().slice(11, 16), x.label || x.id, x.ticker, (x.side || "").toUpperCase(), x.contracts == null ? "-" : x.contracts, "$" + (x.cost || 0).toFixed(2), x.result || "", $(x.pnl)]), (rw) => [ink, ink, ink, ink, ink, ink, ink, rw[7][0] === "-" ? r : g], [1, 2, 3, 6], 8);
   doc.moveDown(1).font("Helvetica").fontSize(8).fillColor(mute).text("Every market's bots are included: crypto, commodities and weather. Paper bots use pretend money. Live trades (all weather bets too) use real money and show Kalshi's locked-in result minus fees. Only trades placed by a KashCow bot are counted. Not financial advice.", L, doc.y, { width: W });
   doc.end();

@@ -868,3 +868,22 @@ test("daily summary: weather and rain bets join the totals as real-money trades,
   buildPdf(out, { name: "t@x.com", date: "2026-12-30", periods: [mkp("Today"), mkp("Last 7 days"), mkp("Last 30 days")], today: [{ t: t0, label: "Weather: Temp bot (live)", ticker: "KXHIGHNY-26DEC30-T40", side: "yes", contracts: 5, cost: 2, result: "won", pnl: 2.9 }], daily: [], tz: 300 }); await new Promise((r) => out.on("finish", r));
   const pdf = fs.readFileSync(file); assert.ok(pdf.length > 1500 && pdf.slice(0, 4).toString() === "%PDF");
 });
+
+test("idea studies: bots agreeing, entry minute, choppiness and weather audit", async () => {
+  const { consensusTable, consensusRule, timingTable, regimeTable, wxAudit } = await import("../ideastudy.js"), G = [];
+  for (let i = 0; i < 400; i++) { const agree = 1 + (i % 4), win = i % 10 < (agree >= 3 ? 9 : 7); G.push({ close: 1700000000 + i * 900, r: win ? 0.1 : -1, k: 3 + (i % 3), agree, coin: "BTC", vol: (i % 8) / 100 }); }
+  const ct = consensusTable(G); assert.equal(ct.length, 4); assert.ok(ct[2].perDollar > ct[0].perDollar, "more agreement, better result here"); assert.ok(ct[0].older !== undefined && ct[0].newer !== undefined);
+  const rule = consensusRule(G, 5); assert.equal(rule.trades, 400); assert.ok(rule.ruleProfit > rule.flatSameStakeProfit, "betting more when bots agree wins here because the agreeing bets are better"); assert.ok(rule.avgBet > 5);
+  const tt = timingTable(G, 20); assert.equal(tt.length, 3); assert.equal(tt[0].minute, 3);
+  const rt = regimeTable(G, 20); assert.equal(rt.length, 4); assert.equal(rt.reduce((a, x) => a + x.trades, 0), 400);
+  const t0 = Date.UTC(2026, 11, 30, 17), bets = [{ bot: 1, ticker: "KXHIGHNY-26DEC30-T40", side: "yes", filled: 5, cost: 200, pnl: 290, status: "settled", t: t0 }, { bot: 1, ticker: "KXHIGHCHI-26DEC30-T30", side: "no", filled: 4, cost: 320, pnl: -330, status: "settled", t: t0 }, { bot: 2, ticker: "KXHIGHNY-26DEC30-T41", side: "no", filled: 2, cost: 100, status: "open" }];
+  const a = wxAudit({ bets }, { bets: [{ ticker: "KXRAINNYC-26DEC30-1", side: "no", filled: 3, cost: 120, pnl: 150, status: "settled", t: t0 }] });
+  assert.equal(a.settled, 3); assert.equal(a.total, 1.1); assert.ok(a.byCity.some((c) => c.key === "NY" && c.pnl === 2.9) && a.byCity.some((c) => c.key === "rain")); assert.equal(consensusRule([], 5), null);
+});
+
+test("summary date window: valid US Eastern dates become bounds, bad or silly ones are ignored", async () => {
+  const { summaryWindow } = await import("../summary.js"), now = Date.UTC(2026, 11, 31, 12);
+  const w = summaryWindow("2026-12-01", "2026-12-07", now); assert.equal(w.from, Date.UTC(2026, 11, 1, 5)); assert.equal(w.to, Date.UTC(2026, 11, 8, 5) - 1); assert.equal(w.label, "2026-12-01 to 2026-12-07");
+  assert.equal(summaryWindow("2026-12-05", "2026-12-05", now).label, "2026-12-05"); assert.equal(summaryWindow("2026-12-20", "2026-12-31", now).to, now + 1000, "a window reaching today ends now");
+  for (const [a, b] of [["2026-12-07", "2026-12-01"], ["nope", "2026-12-01"], ["2026-02-30", "2026-03-01"], ["2025-01-01", "2026-12-31"], ["2027-01-05", "2027-01-06"], [undefined, undefined]]) assert.equal(summaryWindow(a, b, now), null, a + " " + b);
+});
