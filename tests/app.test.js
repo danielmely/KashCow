@@ -907,3 +907,13 @@ test("weather combo what-if: pairs same-day settled bets, pays only when every l
   assert.equal(r.sets["2 legs"].n, 3); assert.equal(r.sets["2 legs"].winRate, 33.33); assert.equal(r.sets["3 legs"].n, 1);
   assert.equal(r.sets["2 legs"].combo["markup0%"], 33.33, "one of three pairs wins $1; the three pairs cost 25c each");
 });
+
+test("results ledger: writes each settled bet once, survives reload, summarizes and exports", async () => {
+  const fsx = await import("node:fs"), os = await import("node:os"), pth = await import("node:path"), dir = fsx.mkdtempSync(pth.join(os.tmpdir(), "res-")); process.env.DATA_DIR = dir;
+  const R = await import("../results.js"), t = Date.UTC(2026, 11, 30, 15), row = (o) => ({ uid: "u1", market: "crypto", bot: "b1", label: "Bot 1", ticker: "KXBTC-1", side: "yes", n: 5, entry: 90, cost: 4.5, pnl: 0.4, won: true, t, src: "kalshi", ...o });
+  assert.equal(R.addResults([row(), row(), row({ ticker: "KXBTC-2", pnl: -4.5, won: false }), row({ pnl: NaN, ticker: "X" })]), 2);
+  R.resetResultsCache(); assert.equal(R.addResults([row()]), 0, "same bet is not written again after a reload");
+  const f = R.forwardSummary(R.readResults()); assert.equal(f.all.n, 2); assert.equal(f.markets.crypto.winRate, 50); assert.equal(f.markets.crypto.pnl, -4.1);
+  assert.ok(R.toCsv(R.readResults()).startsWith("time,market,bot,ticker"));
+  delete process.env.DATA_DIR; fsx.rmSync(dir, { recursive: true, force: true });
+});

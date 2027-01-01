@@ -1071,6 +1071,7 @@ import * as rbt from "./rainbt.js";
 import { wxCompare } from "./wxcmp.js";
 import { profitStopSim, dayStats } from "./pstop.js";
 import { wxComboSim } from "./wxcombo.js";
+import { addResults, readResults, forwardSummary, toCsv as resultsCsv } from "./results.js";
 import { sizeSim, sizeBoot } from "./sizestudy.js";
 import { dowTable, dowWalk, dowAgree } from "./dowstudy.js";
 import { botRow, botWalk } from "./botstudy.js";
@@ -1897,6 +1898,21 @@ async function shSettle() { try { const L = shLoad(), now = Date.now(); let fetc
 const wxComboNow = () => { const ow = dsOwner(); if (!ow) return null; const w = wxGet(), r = rainGet(); return wxComboSim([...(w ? w.state.bets || [] : []), ...(r ? r.state.bets || [] : [])], strat.feeC); };
 { const t = setInterval(() => { try { const x = wxComboNow(); if (x && x.singles >= 20) console.log("WXCOMBO-SIM " + JSON.stringify(x)); } catch {} }, 6 * 3600000); if (t.unref) t.unref(); } // read-only weather combo what-if, every 6 hours once there are 20 settled weather bets
 app.get("/api/admin/wxcombo", users.requireOwner, (_req, res) => res.json(wxComboNow() || {}));
+// Permanent results ledger (results.jsonl): every settled bet in every market, swept every 30 minutes and filled backwards from whatever Kalshi and the app still hold.
+async function resultsSweep() {
+  let added = 0;
+  for (const u of users.userList()) { const uid = u.uid; if (!uid) continue;
+    try { if (users.hasKalshiKey(uid)) for (const mode of ["crypto", "comm"]) { const rep = await reportFor({ uidOverride: uid, query: { from: 0, to: Date.now() + 86400000, tz: 0, show: "live", mode }, headers: {} });
+      added += addResults(rep.trades.map((x) => ({ uid, market: mode === "comm" ? "commodities" : (x.coin && COMM_SIDE.has(x.coin) ? "commodities" : "crypto"), bot: String(x.id || "").replace(/^live:/, ""), label: String(x.label || "").replace(/ \(live\)$/, ""), ticker: x.ticker, side: x.side, n: x.contracts, entry: x.entry, cost: x.cost, pnl: x.pnl, won: x.pnl > 0, t: x.t, src: "kalshi" }))); } } catch (e) { console.log("RESULTS sweep failed " + mode0(e)); }
+    try { const sets = users.isOwner(uid) ? [["weather", wxGet()], ["rain", rainGet()]] : []; for (const [market, eng] of sets) { if (!eng) continue; added += addResults((eng.state.bets || []).filter((b) => b.status === "settled" && b.filled > 0 && Number.isFinite(b.pnl)).map((b) => ({ uid, market, bot: b.bot || market, label: b.bot || market, ticker: b.ticker, side: b.side, n: b.filled, entry: b.filled ? Math.round(b.cost / b.filled) : null, cost: Math.round(b.cost) / 100, pnl: Math.round(b.pnl) / 100, won: !!b.won, t: b.settledAt || b.t, src: "app" }))); } } catch {}
+    try { for (const b of cbLoad()) { if (!cbMine(b, uid)) continue; added += addResults((b.bets || []).filter((x) => x.mode === "live" && x.status === "done" && Number.isFinite(x.pnl)).map((x) => ({ uid, market: "combo", bot: String(b.id), label: b.name || String(b.id), ticker: "combo:" + (x.id || x.closeAt || x.t), side: "combo", n: x.contracts, entry: null, cost: Number(x.cost) || 0, pnl: x.pnl, won: x.pnl > 0, t: Number(x.closeAt) || Number(x.t) || 0, src: "app" }))); } } catch {}
+  }
+  if (added) console.log("RESULTS added " + added);
+}
+const mode0 = (e) => (e && e.message) || String(e);
+{ const t0 = setTimeout(() => resultsSweep().catch(() => {}), 120000), t = setInterval(() => resultsSweep().catch(() => {}), 1800000); if (t0.unref) t0.unref(); if (t.unref) t.unref(); }
+app.get("/api/admin/results.csv", users.requireOwner, (_req, res) => { res.set({ "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="kashcow-results.csv"' }); res.send(resultsCsv(readResults())); });
+app.get("/api/admin/forward", users.requireOwner, (req, res) => res.json(forwardSummary(readResults(), Number(req.query.since) || 0)));
 app.get("/api/admin/kcombo/shadow", users.requireOwner, (_req, res) => res.json(dayrule.shadowSummary(shLoad(), strat.feeC)));
 // Price check on skipped low-chance combos: asks Kalshi's market makers what they would charge and stores it next to the combo's later result. It never accepts a quote and places no orders.
 const lqQueue = [], lqSeen = new Set(), lqPer = new Map(), lqStat = { quoted: 0, none: 0, err: 0, extraSum: 0 };
