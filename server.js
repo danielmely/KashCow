@@ -1070,6 +1070,7 @@ import { CITIES_LOW } from "./weather.js";
 import * as rbt from "./rainbt.js";
 import { wxCompare } from "./wxcmp.js";
 import { profitStopSim, dayStats } from "./pstop.js";
+import { wxComboSim } from "./wxcombo.js";
 import { sizeSim, sizeBoot } from "./sizestudy.js";
 import { dowTable, dowWalk, dowAgree } from "./dowstudy.js";
 import { botRow, botWalk } from "./botstudy.js";
@@ -1893,6 +1894,9 @@ const shLoad = () => { if (!shadow) { try { shadow = JSON.parse(fs.readFileSync(
 const shAdd = (bot, why, legs, p, ask, closeAt) => { try { const L = shLoad(), k = bot.id + "|" + closeAt + "|" + legs.map((l) => l.ticker + l.side).join(","); if (shKeys.has(k)) return; shKeys.add(k); L.push({ k, t: Date.now(), bot: bot.name, why, closeAt, legs: legs.map((l) => ({ ticker: l.ticker, side: l.side, px: l.px })), p: Math.round(p * 10) / 10, ask: ask || null }); if (L.length > 8000) { for (const x of L.splice(0, 800)) shKeys.delete(x.k); } shDirty = true; } catch {} };
 async function shSettle() { try { const L = shLoad(), now = Date.now(); let fetched = 0; for (const x of L) { if (x.done || now < x.closeAt + 90000) continue; const rs = []; for (const l of x.legs) { let r = shRes.get(l.ticker); if (!r && fetched < 6) { fetched++; try { r = ((await getJson(BASE + "/markets/" + encodeURIComponent(l.ticker))).market || {}).result; if (r === "yes" || r === "no") shRes.set(l.ticker, r); } catch {} } rs.push(r); } if (rs.every((r) => r === "yes" || r === "no")) { x.win = x.legs.every((l, i) => rs[i] === l.side); x.done = 1; shDirty = true; } else if (now > x.closeAt + 6 * 3600000) { x.done = 2; shDirty = true; } if (fetched >= 6) break; } if (shRes.size > 400) shRes.clear(); if (shDirty) { shDirty = false; fs.writeFileSync(SHADOW(), JSON.stringify(shLoad())); } } catch {} }
 { const t = setInterval(() => { shSettle(); }, 60000); if (t.unref) t.unref(); const t2 = setInterval(() => { try { const r = dayrule.shadowSummary(shLoad(), strat.feeC); if (r.settled) console.log("COMBOSHADOW-SUM " + JSON.stringify(r)); } catch {} }, 3600000); if (t2.unref) t2.unref(); }
+const wxComboNow = () => { const ow = dsOwner(); if (!ow) return null; const w = wxGet(), r = rainGet(); return wxComboSim([...(w ? w.state.bets || [] : []), ...(r ? r.state.bets || [] : [])], strat.feeC); };
+{ const t = setInterval(() => { try { const x = wxComboNow(); if (x && x.singles >= 20) console.log("WXCOMBO-SIM " + JSON.stringify(x)); } catch {} }, 6 * 3600000); if (t.unref) t.unref(); } // read-only weather combo what-if, every 6 hours once there are 20 settled weather bets
+app.get("/api/admin/wxcombo", users.requireOwner, (_req, res) => res.json(wxComboNow() || {}));
 app.get("/api/admin/kcombo/shadow", users.requireOwner, (_req, res) => res.json(dayrule.shadowSummary(shLoad(), strat.feeC)));
 // Price check on skipped low-chance combos: asks Kalshi's market makers what they would charge and stores it next to the combo's later result. It never accepts a quote and places no orders.
 const lqQueue = [], lqSeen = new Set(), lqPer = new Map(), lqStat = { quoted: 0, none: 0, err: 0, extraSum: 0 };

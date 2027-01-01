@@ -899,3 +899,11 @@ test("day stats: best day and how many days reached each level", async () => {
   const { dayStats } = await import("../pstop.js"), d = 86400, tr = [{ close: 1 * d + 5, pnl: 40 }, { close: 1 * d + 9, pnl: 35 }, { close: 2 * d + 5, pnl: -12 }, { close: 3 * d + 5, pnl: 22 }];
   const s = dayStats(tr, [10, 70]); assert.equal(s.days, 3); assert.equal(s.best, 75); assert.equal(s.worst, -12); assert.equal(s.reached[70], 1); assert.equal(s.reached[10], 2);
 });
+
+test("weather combo what-if: pairs same-day settled bets, pays only when every leg wins", async () => {
+  const { wxComboSim } = await import("../wxcombo.js"), t = Date.UTC(2026, 11, 30, 15), fee = () => 0;
+  const b = (ticker, won, cost) => ({ ticker, status: "settled", filled: 1, cost, pnl: won ? 100 - cost : -cost, won, settledAt: t });
+  const r = wxComboSim([b("A", true, 50), b("B", true, 50), b("C", false, 50)], fee, [0]);
+  assert.equal(r.sets["2 legs"].n, 3); assert.equal(r.sets["2 legs"].winRate, 33.33); assert.equal(r.sets["3 legs"].n, 1);
+  assert.equal(r.sets["2 legs"].combo["markup0%"], 33.33, "one of three pairs wins $1; the three pairs cost 25c each");
+});
