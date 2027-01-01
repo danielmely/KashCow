@@ -894,3 +894,8 @@ test("weather report includes the rain bot's settled bets", async () => {
   const m = mergeRainReport(R, [{ ticker: "KXRAINNYCM-26DEC-T0", side: "no", filled: 5, status: "settled", won: true, pnl: 120, settledAt: t, t }, { ticker: "KXRAINNYCM-26DEC-T1", side: "no", filled: 5, status: "open", t }]);
   assert.equal(m.city["RAIN NYCM"].n, 1); assert.equal(m.city["RAIN NYCM"].pnl, 1.2); assert.equal(m.side.no.w, 1); assert.equal(m.day[0][0], "2026-12-30"); assert.equal(m.recent.length, 3); assert.equal(R.side.no.n, 0, "input is not changed");
 });
+
+test("day stats: best day and how many days reached each level", async () => {
+  const { dayStats } = await import("../pstop.js"), d = 86400, tr = [{ close: 1 * d + 5, pnl: 40 }, { close: 1 * d + 9, pnl: 35 }, { close: 2 * d + 5, pnl: -12 }, { close: 3 * d + 5, pnl: 22 }];
+  const s = dayStats(tr, [10, 70]); assert.equal(s.days, 3); assert.equal(s.best, 75); assert.equal(s.worst, -12); assert.equal(s.reached[70], 1); assert.equal(s.reached[10], 2);
+});

@@ -1069,7 +1069,7 @@ import * as wbt from "./weatherbt.js";
 import { CITIES_LOW } from "./weather.js";
 import * as rbt from "./rainbt.js";
 import { wxCompare } from "./wxcmp.js";
-import { profitStopSim } from "./pstop.js";
+import { profitStopSim, dayStats } from "./pstop.js";
 import { sizeSim, sizeBoot } from "./sizestudy.js";
 import { dowTable, dowWalk, dowAgree } from "./dowstudy.js";
 import { botRow, botWalk } from "./botstudy.js";
@@ -1173,6 +1173,16 @@ const wxKind = (req) => (String((req.query && req.query.kind) || (req.body && re
       console.log("PSTOP-" + win + " " + JSON.stringify({ days: win, trades: tr.length, cols: "stop,trades,pnl,stopDays,maxDD", rows })); }
     console.log("PSTOP-DONE");
   } catch (e) { console.log("PSTOP failed " + e.message); } }, 150000); if (t.unref) t.unref(); }
+{ const flag = path.join(process.env.DATA_DIR || "./data", "pstop-v2.done"); const t = setTimeout(async () => { // one-time, read-only: a daily profit stop from $10 to $150 on the crypto and commodity bots together at $5 a bet (each bot's bets counted, as live), older half against newer half. Places no orders. Logs PSTOP2 lines.
+  try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; const S = liveFor(ow.uid).state, M = liveFor(ow.uid, "comm").state, skipC = new Set(S.skipCoins || []), DAY = 86400, now = Date.now() / 1000, cache = {}, all = new Map();
+    for (const id of [...new Set([...(S.botIds || []), ...(M.botIds || [])])]) { const sv = saved.find((m) => m.id === id), pr = botmod.PRESETS[id], cfg = pr ? pr.cfg : sv ? sv.tester : (bots[id] || { state: {} }).state.cfg, coin = assetFor(id); if (!cfg || !(cfg.kinds || []).length || cfg.kinds.includes("learner") || skipC.has(coin)) continue; const c = hist.coinOk(coin) ? coin : "BTC", smp = cache[c] || (cache[c] = samplesWith(c));
+      try { backtest(smp, { ...cfg, coin: c, days: 365, now: Date.now(), amount: 10000, sizeMode: "fixed", fixed: 5, tpAbs: 0, flip: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0, skipDay: undefined, onTrade: (cl, pnl) => { const k = c + ":" + id + ":" + cl; if (!all.has(k)) all.set(k, { enter: cl - 600, close: cl, pnl }); } }); } catch {} await new Promise((r) => setImmediate(r)); }
+    const etDayOf = (t) => etDay(t * 1000), X = [0, 10, 20, 30, 40, 50, 60, 70, 80, 100, 150], T = [...all.values()], mid = now - 182 * DAY, cut = now - 365 * DAY;
+    const sets = [["year", T.filter((t) => t.close >= cut)], ["older half", T.filter((t) => t.close >= cut && t.close < mid)], ["newer half", T.filter((t) => t.close >= mid)], ["last 90 days", T.filter((t) => t.close >= now - 90 * DAY)]];
+    console.log("PSTOP2-START " + JSON.stringify({ bets: T.length, note: "each bot's bet counted; $5 flat; fees and 2c slippage in the backtest; cols stop,trades,pnl,stopDays,worstDay,maxDD" }));
+    for (const [nm, tr] of sets) { if (tr.length < 50) continue; console.log("PSTOP2-DAYS " + JSON.stringify({ set: nm, ...dayStats(tr, [10, 20, 30, 50, 70, 100], etDayOf) })); console.log("PSTOP2-" + nm.replace(/ /g, "_") + " " + JSON.stringify({ trades: tr.length, rows: X.map((x) => { const r = profitStopSim(tr, x, 0, etDayOf); return [x, r.trades, r.pnl, r.stopDays, r.worstDay, r.maxDrawdown]; }) })); await new Promise((r) => setImmediate(r)); }
+    console.log("PSTOP2-DONE");
+  } catch (e) { console.log("PSTOP2 failed " + e.message); } }, 200000); if (t.unref) t.unref(); }
 { const flag = path.join(process.env.DATA_DIR || "./data", "commsettings-v1.done"); const t = setTimeout(async () => { // one-time, read only: every live setting on and off in every combination on the commodity bots (COMMSET-* lines in the log)
   try { if (fs.existsSync(flag)) return; fs.writeFileSync(flag, "1"); const ow = users.userList().find((u) => users.isOwner(u.uid)); if (!ow) return; const cs = await import("./commstudy.js"), per = 5, cache = {}, t0 = Date.now(), pool = { A: new Map(), B: new Map() }, sellP = { A: new Map(), B: new Map() }, S = liveFor(ow.uid, "comm").state;
     const base = (cfg, c, tp, onT) => backtest(cache[c] || (cache[c] = samplesWith(c)), { ...cfg, coin: c, days: 365, now: Date.now(), amount: 10000, sizeMode: "fixed", fixed: per, tpAbs: tp, _xslip: tp ? 0 : undefined, flip: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0, onTrade: onT });

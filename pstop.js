@@ -19,3 +19,10 @@ export function profitStopSim(trades, X, loss = 0, dayOf = (t) => Math.floor(t /
   const r2 = (x) => Math.round(x * 100) / 100;
   return { stop: X, trades: n, winRate: n ? r2(wins / n) : null, pnl: r2(pnl), days, stopDays, worstDay: r2(worst), maxDrawdown: r2(dd) };
 }
+
+// Each day's realized profit from a trade list (by the day each bet settled): the biggest day, and how many days reached each level.
+export function dayStats(trades, levels = [10, 20, 30, 50, 70], dayOf = (t) => Math.floor(t / 86400)) {
+  const by = new Map(); for (const t of trades) { const d = dayOf(t.close); by.set(d, (by.get(d) || 0) + t.pnl); }
+  const v = [...by.values()], r2 = (x) => Math.round(x * 100) / 100;
+  return { days: v.length, best: r2(v.length ? Math.max(...v) : 0), worst: r2(v.length ? Math.min(...v) : 0), avg: r2(v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0), reached: Object.fromEntries(levels.map((L) => [L, v.filter((x) => x >= L).length])) };
+}
