@@ -44,7 +44,7 @@ export function buildPdf(res, { name, date, periods, today, daily, tz, range = n
     mr.splice(0, mr.length, ...mr.filter(([l]) => wantRow(l))); if (mr.length) { hdr("By market"); table(["Period · market", "Trades", "Wins", "Losses", "Win rate", "Wagered", "P/L"], [172, 55, 45, 50, 60, 75, 75], mr.map(([l, t]) => [l, t.trades, t.wins, t.losses, pc(t.winRate), "$" + t.wagered.toFixed(2), $(t.pnl)]), (rw) => [ink, ink, ink, ink, ink, ink, rw[6][0] === "-" ? r : g]); }
   }
   for (const p of periods) {
-    if (!p.bots.length) continue; hdr(p.label + " by bot");
+    if (!p.bots.length || (p.long && !p.all)) continue; hdr(p.label + " by bot"); // the 3, 6 and 12 month lines stay in the tables above; only All time also gets a by-bot table
     table(["Bot", "Trades", "Wins", "Losses", "Win rate", "Avg win", "P/L"], [172, 60, 50, 50, 60, 70, 70], p.bots.map((b) => [b.label, b.trades, b.wins, b.losses, pc(b.winRate), b.avgWin == null ? "-" : $(b.avgWin), $(b.pnl)]), (rw) => [ink, ink, ink, ink, ink, ink, rw[6][0] === "-" ? r : g]);
   }
   if (daily.length) { hdr(range ? "Day by day (" + range + ")" : "Day by day (last 30 days)"); if (kind) table(["Day", "Trades", "P/L"], [212, 160, 160], daily.map((d) => [d.date, d[kind].trades, $(d[kind].pnl)]), (rw) => [ink, ink, rw[2][0] === "-" ? r : g]); else table(["Day", "Paper trades", "Paper P/L", "Live trades", "Live P/L"], [112, 105, 105, 105, 105], daily.map((d) => [d.date, d.paper.trades, $(d.paper.pnl), d.live.trades, $(d.live.pnl)]), (rw) => [ink, ink, rw[2][0] === "-" ? r : g, ink, rw[4][0] === "-" ? r : g]); }
