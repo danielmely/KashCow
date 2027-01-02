@@ -1071,6 +1071,7 @@ import * as rbt from "./rainbt.js";
 import { wxCompare } from "./wxcmp.js";
 import { profitStopSim, dayStats } from "./pstop.js";
 import { wxComboSim } from "./wxcombo.js";
+import { compareBot } from "./fwdstudy.js";
 import { addResults, readResults, forwardSummary, toCsv as resultsCsv } from "./results.js";
 import { sizeSim, sizeBoot } from "./sizestudy.js";
 import { dowTable, dowWalk, dowAgree } from "./dowstudy.js";
@@ -1913,6 +1914,19 @@ const mode0 = (e) => (e && e.message) || String(e);
 { const t0 = setTimeout(() => resultsSweep().catch(() => {}), 120000), t = setInterval(() => resultsSweep().catch(() => {}), 1800000); if (t0.unref) t0.unref(); if (t.unref) t.unref(); }
 app.get("/api/admin/results.csv", users.requireOwner, (_req, res) => { res.set({ "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="kashcow-results.csv"' }); res.send(resultsCsv(readResults())); });
 app.get("/api/admin/forward", users.requireOwner, (req, res) => res.json(forwardSummary(readResults(), Number(req.query.since) || 0)));
+// Forward test vs backtest per bot (read-only): computed at boot+15 min and then daily, saved to forward-report.json
+const FWD_FILE = () => path.join(process.env.DATA_DIR || "./data", "forward-report.json"); let fwdBusy = false;
+async function fwdBuild() { if (fwdBusy) return; fwdBusy = true; try {
+  const ow = wxOwnerUid(); if (!ow) return; const rows = readResults().filter((r) => r.uid === ow && (r.market === "crypto" || r.market === "commodities")), S = liveFor(ow).state, M = liveFor(ow, "comm").state, cache = {}, out = { built: Date.now(), bots: [] };
+  for (const id of [...new Set([...(S.botIds || []), ...(M.botIds || []), ...rows.map((r) => r.bot)])]) { if (!id || id === "_other") continue; const mine = rows.filter((r) => r.bot === id); if (!mine.length) continue;
+    const sv = saved.find((m) => m.id === id), pr = botmod.PRESETS[id], cfg = pr ? pr.cfg : sv ? sv.tester : null, coin = assetFor(id); const label = (pr && pr.label) || (sv && sv.name) || id; if (!cfg || !(cfg.kinds || []).length || cfg.kinds.includes("learner")) { out.bots.push({ id, label, market: mine[0].market, ...compareBot(mine, []) }); continue; }
+    const c = hist.coinOk(coin) ? coin : "BTC", smp = cache[c] || (cache[c] = samplesWith(c)), bt = [], seen = new Set();
+    try { backtest(smp, { ...cfg, coin: c, days: 365, now: Date.now(), amount: 10000, sizeMode: "fixed", fixed: 5, tpAbs: 0, flip: 0, dayStop: 0, ddStop: 0, lossUsd: 0, profitUsd: 0, skipDay: undefined, onTrade: (cl, pnl, cost, k0, side, rp) => { if (cost > 0 && !seen.has(cl)) { seen.add(cl); bt.push({ close: cl, r: rp / cost }); } } }); } catch {}
+    out.bots.push({ id, label, market: mine[0].market, ...compareBot(mine, bt) }); await new Promise((r) => setImmediate(r)); }
+  out.bots.sort((a, b) => (b.liveN || 0) - (a.liveN || 0)); fs.writeFileSync(FWD_FILE(), JSON.stringify(out)); console.log("FWD-REPORT " + JSON.stringify(out.bots.filter((b) => b.liveN >= 20).map((b) => ({ l: b.label, n: b.liveN, live: b.liveRoi, bt: b.btRoi, z: b.z, v: b.verdict }))));
+} catch (e) { console.log("FWD-REPORT failed " + mode0(e)); } finally { fwdBusy = false; } }
+{ const t0 = setTimeout(() => fwdBuild(), 900000), t = setInterval(() => fwdBuild(), 86400000); if (t0.unref) t0.unref(); if (t.unref) t.unref(); }
+app.get("/api/admin/forward-vs-backtest", users.requireOwner, (req, res) => { if (req.query.refresh === "1") fwdBuild(); try { res.json(JSON.parse(fs.readFileSync(FWD_FILE(), "utf8"))); } catch { res.json({ built: 0, bots: [], note: "not built yet" }); } });
 app.get("/api/admin/kcombo/shadow", users.requireOwner, (_req, res) => res.json(dayrule.shadowSummary(shLoad(), strat.feeC)));
 // Price check on skipped low-chance combos: asks Kalshi's market makers what they would charge and stores it next to the combo's later result. It never accepts a quote and places no orders.
 const lqQueue = [], lqSeen = new Set(), lqPer = new Map(), lqStat = { quoted: 0, none: 0, err: 0, extraSum: 0 };
@@ -2889,8 +2903,9 @@ async function summaryData(req) { // paper (pretend money) and live (real money)
 app.get("/api/me/summary", users.requireUser, wrap(async (req, res) => { const s = await summaryData(req); res.json({ date: s.date, range: s.range, periods: s.periods.map((p) => ({ label: p.label, range: p.range, paper: p.paper, live: p.live, markets: p.markets.map(([n, a, b]) => ({ name: n, paper: a, live: b })) })), trades: s.today.length }); }));
 app.get("/api/me/summary.pdf", users.requireUser, wrap(async (req, res) => {
   const s = await summaryData(req), me = users.me(req.uid) || {};
-  res.setHeader("Content-Type", "application/pdf"); res.setHeader("Content-Disposition", `attachment; filename="kashcow-summary-${s.date}.pdf"`);
-  buildPdf(res, { name: me.nick || me.email || "KashCow", date: s.date, periods: s.periods, today: s.listed, daily: s.daily, tz: s.tz, range: s.range, listTotal: s.listTotal });
+  const kind = req.query.kind === "live" || req.query.kind === "paper" ? req.query.kind : null;
+  res.setHeader("Content-Type", "application/pdf"); res.setHeader("Content-Disposition", `attachment; filename="kashcow-${kind ? kind + "-" : ""}summary-${s.date}.pdf"`);
+  buildPdf(res, { name: me.nick || me.email || "KashCow", date: s.date, periods: s.periods, today: s.listed, daily: s.daily, tz: s.tz, range: s.range, listTotal: s.listTotal, kind });
 }));
 app.get("/api/me/inbox", users.requireUser, (req, res) => (dm.seedOnce(req.uid, lastUpdateText()), res.json({ unread: dm.unreadDirect(req.uid), msgs: dm.listDirect(req.uid, 30) })));
 app.post("/api/me/inbox/read", users.requireUser, (req, res) => res.json({ ok: true, marked: dm.markReadDirect(req.uid) }));

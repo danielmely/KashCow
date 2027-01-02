@@ -917,3 +917,21 @@ test("results ledger: writes each settled bet once, survives reload, summarizes 
   assert.ok(R.toCsv(R.readResults()).startsWith("time,market,bot,ticker"));
   delete process.env.DATA_DIR; fsx.rmSync(dir, { recursive: true, force: true });
 });
+
+test("forward vs backtest: compares live return per dollar with the backtest over the same dates", async () => {
+  const { compareBot } = await import("../fwdstudy.js"), now = Date.now(), day = 86400000;
+  const live = Array.from({ length: 30 }, (_, i) => ({ t: now - (30 - i) * day, cost: 5, pnl: i % 10 === 0 ? -5 : 0.25 })), bt = Array.from({ length: 200 }, (_, i) => ({ close: (now - (200 - i) * day) / 1000, r: i % 10 === 0 ? -1 : 0.08 }));
+  const c = compareBot(live, bt); assert.equal(c.liveN, 30); assert.ok(c.btN > 0 && c.btN < 200, "only backtest trades from the live period count"); assert.ok(["in line with backtest", "worse than backtest", "better than backtest"].includes(c.verdict));
+  assert.equal(compareBot([], bt).liveN, 0); assert.equal(compareBot(live.slice(0, 5), bt).verdict, "too few bets");
+});
+
+test("summary PDF can be made for live only or paper only, each with a total", async () => {
+  const { buildPdf, sumTotals } = await import("../summary.js"), z = sumTotals([]), tot = (n, p) => ({ trades: n, wins: n, losses: 0, winRate: 1, wagered: n * 5, pnl: p });
+  for (const kind of ["live", "paper"]) {
+    const chunks = [], res = { setHeader() {}, write(c) { chunks.push(Buffer.from(c)); }, end(c) { if (c) chunks.push(Buffer.from(c)); }, on() { return res; }, once() { return res; }, emit() {}, removeListener() {} };
+    const { PassThrough } = await import("node:stream"), pt = new PassThrough(); pt.on("data", (c) => chunks.push(c));
+    const done = new Promise((r) => pt.on("end", r));
+    buildPdf(pt, { name: "T", date: "2027-01-01", tz: 300, kind, periods: [{ label: "Today", paper: tot(2, 3), live: tot(1, 1), markets: [["Crypto", tot(2, 3), tot(1, 1)]], bots: [{ label: "A (paper)", trades: 2, wins: 2, losses: 0, winRate: 1, avgWin: 1.5, pnl: 3 }, { label: "B (live)", trades: 1, wins: 1, losses: 0, winRate: 1, avgWin: 1, pnl: 1 }] }], daily: [{ date: "2027-01-01", paper: { trades: 2, pnl: 3 }, live: { trades: 1, pnl: 1 } }], today: [{ t: Date.now(), label: "A (paper)", ticker: "X", side: "yes", contracts: 5, cost: 4.5, pnl: 1.5, result: "won" }, { t: Date.now(), label: "B (live)", ticker: "Y", side: "no", contracts: 5, cost: 4, pnl: 1, result: "won" }] });
+    await done; const buf = Buffer.concat(chunks); assert.ok(buf.length > 1500 && buf.slice(0, 4).toString() === "%PDF", kind);
+  }
+});
